@@ -87,8 +87,7 @@ namespace CyanStars.Chart
         public async Task ReloadAllChartPacksAsync()
         {
             runtimeChartPacks.Clear();
-            runtimeChartPacks.AddRange(await ChartPackDataLoader.ReloadAllAsync(
-                GameRoot.File.GetAppPath(AppPathKind.PlayerChartPacks)));
+            runtimeChartPacks.AddRange(await ChartPackDataLoader.ReloadAllAsync());
         }
 
         /// <summary>
@@ -165,6 +164,130 @@ namespace CyanStars.Chart
         {
             runtimeChartPacks.Clear();
             runtimeChartPacks.Add(await ChartPackDataLoader.AddFromDiskAsync(chartPackFilePath));
+        }
+
+        #endregion
+
+        #region 谱包顺序管理
+
+        /// <summary>
+        /// 判断一个谱包能否向上移动一位
+        /// </summary>
+        /// <param name="index">谱包下标</param>
+        /// <returns>能否移动；内置谱包或已在顶部时返回 false</returns>
+        public bool CanMoveUp(int index) => CanReorderChartPack(index, index - 1);
+
+        /// <summary>
+        /// 判断一个谱包能否向下移动一位
+        /// </summary>
+        /// <param name="index">谱包下标</param>
+        /// <returns>能否移动；内置谱包或已在底部时返回 false</returns>
+        public bool CanMoveDown(int index) => CanReorderChartPack(index, index + 1);
+
+        /// <summary>
+        /// 将一个玩家谱包向上移动一位
+        /// </summary>
+        /// <param name="index">谱包下标</param>
+        /// <returns>是否移动；无法移动时返回 false</returns>
+        /// <remarks>只调整内存中的顺序，调用 <see cref="TrySaveChartPackOrder"/> 写入顺序文件；选中的谱包下标会跟随移动</remarks>
+        public bool MoveUp(int index) => ReorderChartPack(index, index - 1);
+
+        /// <summary>
+        /// 将一个玩家谱包向下移动一位
+        /// </summary>
+        /// <param name="index">谱包下标</param>
+        /// <returns>是否移动；无法移动时返回 false</returns>
+        /// <remarks>只调整内存中的顺序，调用 <see cref="TrySaveChartPackOrder"/> 写入顺序文件；选中的谱包下标会跟随移动</remarks>
+        public bool MoveDown(int index) => ReorderChartPack(index, index + 1);
+
+        /// <summary>
+        /// 把当前谱包顺序写入顺序文件
+        /// </summary>
+        /// <param name="error">失败原因；成功时为空字符串</param>
+        /// <returns>是否全部保存成功</returns>
+        /// <remarks>内置谱包不写入记录</remarks>
+        public bool TrySaveChartPackOrder(out string error)
+        {
+            var orderedPackFolderNames = new List<string>();
+            foreach (RuntimeChartPack runtimeChartPack in runtimeChartPacks)
+            {
+                if (runtimeChartPack.IsInternal)
+                    continue;
+
+                // TODO: 底层支持多个来源，但此处仅使用了一个固定的谱包根目录；后续视需求进一步拓展重构
+                string playerChartPacksFolderPath = GameRoot.File.GetAppPath(AppPathKind.PlayerChartPacks);
+                if (!PathUtil.IsSubPathOf(runtimeChartPack.WorkspacePath, playerChartPacksFolderPath))
+                {
+                    error = $"谱包工作区不在社区谱包根目录内：{runtimeChartPack.WorkspacePath}（根目录：{playerChartPacksFolderPath}）。不允许保存。";
+                    Debug.LogError($"谱包顺序保存失败：{error}");
+                    return false;
+                }
+
+                orderedPackFolderNames.Add(PathUtil.GetName(runtimeChartPack.WorkspacePath));
+            }
+
+            if (!ChartPackOrderStore.TrySaveOrder(orderedPackFolderNames, out error))
+            {
+                Debug.LogWarning($"谱包顺序保存失败：{error}");
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// 判断一个玩家谱包能否移动到目标位置
+        /// </summary>
+        /// <param name="fromIndex">谱包当前下标</param>
+        /// <param name="toIndex">目标下标</param>
+        /// <returns>能否移动；内置谱包或下标越界时返回 false</returns>
+        public bool CanReorderChartPack(int fromIndex, int toIndex)
+        {
+            if (fromIndex < 0 || fromIndex >= runtimeChartPacks.Count)
+                return false;
+
+            if (toIndex < 0 || toIndex >= runtimeChartPacks.Count)
+                return false;
+
+            return !runtimeChartPacks[fromIndex].IsInternal && !runtimeChartPacks[toIndex].IsInternal;
+        }
+
+        /// <summary>
+        /// 将一个玩家谱包移动到目标位置，并调整其他谱包的下标
+        /// </summary>
+        /// <param name="fromIndex">谱包当前下标</param>
+        /// <param name="toIndex">目标下标</param>
+        /// <returns>是否移动</returns>
+        /// <remarks>只调整内存中的顺序，调用 <see cref="TrySaveChartPackOrder"/> 写入顺序文件；选中的谱包下标会跟随移动</remarks>
+        public bool ReorderChartPack(int fromIndex, int toIndex)
+        {
+            if (!CanReorderChartPack(fromIndex, toIndex))
+            {
+                Debug.LogWarning($"谱包无法移动到目标位置：{fromIndex} -> {toIndex}");
+                return false;
+            }
+
+            if (fromIndex == toIndex)
+                return true;
+
+            RuntimeChartPack chartPack = runtimeChartPacks[fromIndex];
+            runtimeChartPacks.RemoveAt(fromIndex);
+            runtimeChartPacks.Insert(toIndex, chartPack);
+
+            if (SelectedChartPackIndex == fromIndex)
+            {
+                SelectedChartPackIndex = toIndex;
+            }
+            else if (fromIndex < SelectedChartPackIndex && SelectedChartPackIndex <= toIndex)
+            {
+                SelectedChartPackIndex -= 1;
+            }
+            else if (toIndex <= SelectedChartPackIndex && SelectedChartPackIndex < fromIndex)
+            {
+                SelectedChartPackIndex += 1;
+            }
+
+            return true;
         }
 
         #endregion

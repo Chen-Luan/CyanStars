@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using CatAsset.Runtime;
 using CyanStars.Framework;
 using CyanStars.Framework.Asset;
+using CyanStars.Framework.File.AppPaths;
 using CyanStars.Gameplay.MusicGame;
 using CyanStars.Utils;
 using UnityEngine;
@@ -38,7 +39,8 @@ namespace CyanStars.Chart.Loading
         /// <summary>
         /// 从磁盘重新加载全部谱包，包括内置和玩家谱包
         /// </summary>
-        public static async Task<List<RuntimeChartPack>> ReloadAllAsync(string playerChartPacksFolderPath)
+        /// <remarks>内置谱包按 SO 顺序排在最前，玩家谱包按顺序文件记录的顺序排列</remarks>
+        public static async Task<List<RuntimeChartPack>> ReloadAllAsync()
         {
             var paths = new List<string>();
 
@@ -50,18 +52,7 @@ namespace CyanStars.Chart.Loading
             }
 
             int internalPacksCount = paths.Count;
-
-            if (!Directory.Exists(playerChartPacksFolderPath))
-            {
-                Directory.CreateDirectory(playerChartPacksFolderPath);
-            }
-
-            var playerChartPaths =
-                Directory.EnumerateFiles(playerChartPacksFolderPath, ChartPackFileName, SearchOption.AllDirectories);
-            foreach (var path in playerChartPaths)
-            {
-                paths.Add(PathUtil.Normalize(path));
-            }
+            paths.AddRange(GetOrderedPlayerChartPackPaths());
 
             // 批量加载以提高效率，后续单个加载时能直接快速完成
             using var batchAssetHandler = await GameRoot.Asset.BatchLoadAssetAsync(paths);
@@ -105,6 +96,43 @@ namespace CyanStars.Chart.Loading
             }
 
             return newPacks;
+        }
+
+        /// <summary>
+        /// 扫描玩家谱包根目录的一级子文件夹，并按顺序文件返回对应的索引文件路径
+        /// </summary>
+        /// <returns>按展示顺序排列的谱包索引文件路径</returns>
+        private static List<string> GetOrderedPlayerChartPackPaths()
+        {
+            // TODO: 底层支持多个来源，但此处仅使用了一个固定的谱包根目录；后续视需求进一步拓展重构
+            string playerChartPacksFolderPath = GameRoot.File.GetAppPath(AppPathKind.PlayerChartPacks);
+
+            if (!Directory.Exists(playerChartPacksFolderPath))
+                return new List<string>();
+
+            var scannedFolderNames = new List<string>();
+            foreach (string packFolderPath in Directory.EnumerateDirectories(playerChartPacksFolderPath))
+            {
+                string chartPackFilePath = PathUtil.Combine(packFolderPath, ChartPackFileName);
+                if (File.Exists(chartPackFilePath))
+                {
+                    scannedFolderNames.Add(PathUtil.GetName(packFolderPath));
+                }
+                else
+                {
+                    Debug.LogWarning($"谱包文件夹 {packFolderPath} 中不存在 {ChartPackFileName}，已跳过。");
+                }
+            }
+
+            IReadOnlyList<string> orderedFolderNames = ChartPackOrderStore.ApplyOrder(scannedFolderNames);
+
+            var orderedPaths = new List<string>(orderedFolderNames.Count);
+            foreach (string folderName in orderedFolderNames)
+            {
+                orderedPaths.Add(PathUtil.Combine(playerChartPacksFolderPath, folderName, ChartPackFileName));
+            }
+
+            return orderedPaths;
         }
 
         /// <summary>
@@ -166,10 +194,10 @@ namespace CyanStars.Chart.Loading
         private static bool VerifyInternalChartPackMetaData(ChartPackData chartPackData)
         {
             return chartPackData.ChartMetaDatas.Count == 4 &&
-                   chartPackData.ChartMetaDatas[0].Difficulty == ChartDifficulty.KuiXing &&
-                   chartPackData.ChartMetaDatas[1].Difficulty == ChartDifficulty.QiMing &&
-                   chartPackData.ChartMetaDatas[2].Difficulty == ChartDifficulty.TianShu &&
-                   chartPackData.ChartMetaDatas[3].Difficulty == ChartDifficulty.WuYin;
+                chartPackData.ChartMetaDatas[0].Difficulty == ChartDifficulty.KuiXing &&
+                chartPackData.ChartMetaDatas[1].Difficulty == ChartDifficulty.QiMing &&
+                chartPackData.ChartMetaDatas[2].Difficulty == ChartDifficulty.TianShu &&
+                chartPackData.ChartMetaDatas[3].Difficulty == ChartDifficulty.WuYin;
         }
     }
 }
