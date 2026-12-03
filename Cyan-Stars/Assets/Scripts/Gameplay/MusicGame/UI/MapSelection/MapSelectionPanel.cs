@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using CyanStars.Chart;
 using CyanStars.Framework;
 using CyanStars.Framework.UI;
@@ -36,8 +37,9 @@ namespace CyanStars.Gameplay.MusicGame
 
         private float pageRatio;
         private Tween? starTween;
+        private Task? uiRefreshTask;
 
-        public MapItemData CurrentSelectedMap { get; set; } = null!;
+        public MapItemData? CurrentSelectedMap { get; set; }
 
 
         protected override void OnCreate()
@@ -70,17 +72,8 @@ namespace CyanStars.Gameplay.MusicGame
 
         public override void OnOpen()
         {
-            // 进入选曲页时，如果没有选中谱包，自动选择第一个谱包，如果下标越界则自动选择最后一个谱包
-            // TODO: 在新建谱包进入制谱器时，此值可能为 null，后续考虑改为 bool 标记
-            // TODO: 改为玩家上次选择的序号
-            var chartModule = GameRoot.GetDataModule<ChartModule>();
-            if (chartModule.SelectedChartPackIndex == null)
-                chartModule.SelectChartPackData(0);
-            if (chartModule.SelectedChartPackIndex >= chartModule.RuntimeChartPacks.Count)
-                chartModule.SelectChartPackData(chartModule.RuntimeChartPacks.Count - 1);
-            CurrentSelectedMap =
-                MapItemData.Create((int)chartModule.SelectedChartPackIndex!, chartModule.SelectedRuntimeChartPack!);
-
+            EnsureValidChartPackSelection();
+            showInfoButton.interactable = GameRoot.GetDataModule<ChartModule>().SelectedRuntimeChartPack != null;
 
             pageRatio = 0;
             PageStack.Clear();
@@ -109,6 +102,67 @@ namespace CyanStars.Gameplay.MusicGame
             }
 
             base.OnClose();
+        }
+
+        /// <summary>
+        /// 用内存中的谱包数据刷新选曲界面
+        /// </summary>
+        /// <remarks>
+        /// 不读取磁盘，也不会写入磁盘。内存中的谱包列表、顺序或选中态发生变化后调用；
+        /// 需要从磁盘同步时，先调用 <see cref="ChartModule.LoadChartPacksFromDiskAsync"/>。
+        /// 并发调用时复用正在进行中的刷新。
+        /// </remarks>
+        public async Task RefreshChartPackUIAsync()
+        {
+            if (uiRefreshTask is { IsCompleted: false })
+            {
+                await uiRefreshTask;
+                return;
+            }
+
+            uiRefreshTask = RefreshChartPackUIInternalAsync();
+            await uiRefreshTask;
+        }
+
+        private async Task RefreshChartPackUIInternalAsync()
+        {
+            EnsureValidChartPackSelection();
+
+            ChartModule chartModule = GameRoot.GetDataModule<ChartModule>();
+            showInfoButton.interactable = chartModule.SelectedRuntimeChartPack != null;
+
+            if (IsActive<MapListPage>())
+            {
+                await ((MapListPage)PageDict[typeof(MapListPage)]).RefreshAsync();
+            }
+            else if (IsActive<StaffPage>())
+            {
+                ((StaffPage)PageDict[typeof(StaffPage)]).RefreshEnterButtonState();
+            }
+        }
+
+        /// <summary>
+        /// 确保模块中存在合法的选中谱包
+        /// </summary>
+        private void EnsureValidChartPackSelection()
+        {
+            ChartModule chartModule = GameRoot.GetDataModule<ChartModule>();
+            int chartPackCount = chartModule.RuntimeChartPacks.Count;
+
+            if (chartPackCount == 0)
+            {
+                chartModule.CancelSelectChartPackData();
+                return;
+            }
+
+            if (chartModule.SelectedChartPackIndex == null)
+            {
+                chartModule.SelectChartPackData(0);
+            }
+            else if (chartModule.SelectedChartPackIndex.Value >= chartPackCount)
+            {
+                chartModule.SelectChartPackData(chartPackCount - 1);
+            }
         }
 
         public void ChangePage<T>() where T : IMapSelectionPage
@@ -161,7 +215,11 @@ namespace CyanStars.Gameplay.MusicGame
 
         private void OpenInfoPopup()
         {
-            chartPackInfoPopup.SetInfoRawText(CurrentSelectedMap.RuntimeChartPack.ChartPackData.ChartPackInfo);
+            RuntimeChartPack? selectedChartPack = GameRoot.GetDataModule<ChartModule>().SelectedRuntimeChartPack;
+            if (selectedChartPack == null)
+                return;
+
+            chartPackInfoPopup.SetInfoRawText(selectedChartPack.ChartPackData.ChartPackInfo);
             chartPackInfoPopup.gameObject.SetActive(true);
         }
     }
