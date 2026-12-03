@@ -13,7 +13,7 @@ namespace CyanStars.Gameplay.Base
     {
         public override async void OnEnter()
         {
-            await GameRoot.GetDataModule<ChartModule>().ReloadAllChartPacksAsync();
+            await GameRoot.GetDataModule<ChartModule>().LoadChartPacksFromDiskAsync();
             await GameRoot.UI.OpenUIPanelAsync<MapSelectionPanel>(); //打开谱面选择界面
         }
 

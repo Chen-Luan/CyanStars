@@ -1,6 +1,5 @@
 #nullable enable
 
-using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
@@ -39,8 +38,9 @@ namespace CyanStars.Chart.Loading
         /// <summary>
         /// 从磁盘重新加载全部谱包，包括内置和玩家谱包
         /// </summary>
+        /// <returns>按加载顺序排列的每张谱包的结果，成功与失败项均包含在内</returns>
         /// <remarks>内置谱包按 SO 顺序排在最前，玩家谱包按顺序文件记录的顺序排列</remarks>
-        public static async Task<List<RuntimeChartPack>> ReloadAllAsync()
+        public static async Task<List<ChartPackLoadResult>> ReloadAllAsync()
         {
             var paths = new List<string>();
 
@@ -57,7 +57,7 @@ namespace CyanStars.Chart.Loading
             // 批量加载以提高效率，后续单个加载时能直接快速完成
             using var batchAssetHandler = await GameRoot.Asset.BatchLoadAssetAsync(paths);
 
-            var newPacks = new List<RuntimeChartPack>();
+            var results = new List<ChartPackLoadResult>(paths.Count);
             for (int i = 0; i < paths.Count; i++)
             {
                 using AssetHandler<TextAsset> textHandler = GameRoot.Asset.LoadAssetAsync<TextAsset>(paths[i]);
@@ -65,37 +65,10 @@ namespace CyanStars.Chart.Loading
                 if (!textHandler.IsDone)
                     await textHandler;
 
-                if (textHandler.Asset?.text == null)
-                {
-                    Debug.LogError($"无法将 {paths[i]} 转换为 {nameof(ChartPackData)}，相关谱包无法加载！");
-                    continue;
-                }
-
-                ChartPackData? chartPackData = JsonLoadHelper.LoadData<ChartPackData>(textHandler.Asset.text);
-
-                if (chartPackData == null)
-                {
-                    Debug.LogError($"无法将 {paths[i]} 转换为 {nameof(ChartPackData)}，相关谱包无法加载！");
-                    continue;
-                }
-
-                string? workspacePath = Path.GetDirectoryName(paths[i]);
-                if (workspacePath == null)
-                {
-                    Debug.LogError($"谱包路径为空：{chartPackData.Title}，相关谱包无法加载！");
-                    continue;
-                }
-
-                bool isInternal = i < internalPacksCount;
-                if (isInternal && !VerifyInternalChartPackMetaData(chartPackData))
-                {
-                    Debug.LogWarning($"某个内置谱包元数据不正确：{chartPackData.Title}，当前已允许加载，正式发布时应当修复");
-                }
-
-                newPacks.Add(new RuntimeChartPack(chartPackData, isInternal, workspacePath));
+                results.Add(CreateLoadResult(paths[i], textHandler.Asset?.text, i < internalPacksCount));
             }
 
-            return newPacks;
+            return results;
         }
 
         /// <summary>
@@ -138,63 +111,127 @@ namespace CyanStars.Chart.Loading
         /// <summary>
         /// 从磁盘加载一张谱包（视为玩家谱包）
         /// </summary>
-        public static async Task<RuntimeChartPack> AddFromDiskAsync(string chartPackFilePath)
+        /// <param name="chartPackFilePath">谱包索引文件的绝对路径</param>
+        /// <returns>加载结果</returns>
+        public static async Task<ChartPackLoadResult> AddFromDiskAsync(string chartPackFilePath)
         {
             using var handler = await GameRoot.Asset.LoadAssetAsync<ChartPackData>(chartPackFilePath);
-            ChartPackData? chartPackData = handler.Asset;
-
-            if (chartPackData == null)
-                throw new NullReferenceException("尝试加载的谱包为 null，加载失败！");
-
-            Debug.Log($"已增量加载谱包 {chartPackFilePath}");
-            return new RuntimeChartPack(
-                chartPackData,
-                false,
-                GetWorkspacePath(chartPackFilePath)
-            );
+            return CreatePlayerLoadResult(chartPackFilePath, handler.Asset, "已增量加载谱包");
         }
 
         /// <summary>
         /// 从磁盘重载某个玩家谱包的数据
         /// </summary>
-        public static async Task<RuntimeChartPack> ReloadFromDiskAsync(string workspacePath)
+        /// <param name="workspacePath">谱包工作区的绝对路径</param>
+        /// <returns>加载结果</returns>
+        public static async Task<ChartPackLoadResult> ReloadFromDiskAsync(string workspacePath)
         {
             string chartPackFilePath = PathUtil.Combine(workspacePath, ChartPackFileName);
 
             using var reloadHandler = await GameRoot.Asset.LoadAssetAsync<ChartPackData>(chartPackFilePath);
-            ChartPackData? chartPackData = reloadHandler.Asset;
-            if (chartPackData == null)
-                throw new NullReferenceException("尝试加载的谱包为 null，增量更新失败！");
+            return CreatePlayerLoadResult(chartPackFilePath, reloadHandler.Asset, "已增量更新谱包");
+        }
 
-            Debug.Log($"已增量更新谱包 {chartPackFilePath}");
-            return new RuntimeChartPack(
-                chartPackData,
-                false,
-                GetWorkspacePath(chartPackFilePath)
+        /// <summary>
+        /// 创建单张谱包的加载结果
+        /// </summary>
+        /// <param name="chartPackFilePath">谱包索引文件的绝对路径</param>
+        /// <param name="chartPackData">加载出的谱包数据；加载失败时为 null</param>
+        /// <param name="successLog">加载成功时输出的日志前缀</param>
+        private static ChartPackLoadResult CreatePlayerLoadResult(
+            string chartPackFilePath,
+            ChartPackData? chartPackData,
+            string successLog
+        )
+        {
+            if (chartPackData == null)
+            {
+                Debug.LogError($"无法将 {chartPackFilePath} 转换为 {nameof(ChartPackData)}，相关谱包无法加载！");
+                return new ChartPackLoadResult(null, chartPackFilePath, ChartPackLoadIssue.LoadOrConvertFailed);
+            }
+
+            if (!TryGetWorkspacePath(chartPackFilePath, out string workspacePath))
+            {
+                Debug.LogError($"谱包路径为空：{chartPackData.Title}，相关谱包无法加载！");
+                return new ChartPackLoadResult(null, chartPackFilePath, ChartPackLoadIssue.LoadOrConvertFailed);
+            }
+
+            Debug.Log($"{successLog} {chartPackFilePath}");
+            return new ChartPackLoadResult(
+                new RuntimeChartPack(chartPackData, false, workspacePath),
+                chartPackFilePath,
+                null
+            );
+        }
+
+        /// <summary>
+        /// 创建批量加载中单张谱包的加载结果
+        /// </summary>
+        /// <param name="chartPackFilePath">谱包索引文件的绝对路径</param>
+        /// <param name="json">谱包索引文件的内容；读取失败时为 null</param>
+        /// <param name="isInternal">是否为内置谱包</param>
+        private static ChartPackLoadResult CreateLoadResult(string chartPackFilePath, string? json, bool isInternal)
+        {
+            if (json == null)
+            {
+                Debug.LogError($"无法将 {chartPackFilePath} 转换为 {nameof(ChartPackData)}，相关谱包无法加载！");
+                return new ChartPackLoadResult(null, chartPackFilePath, ChartPackLoadIssue.LoadOrConvertFailed);
+            }
+
+            ChartPackData? chartPackData = JsonLoadHelper.LoadData<ChartPackData>(json);
+
+            if (chartPackData == null)
+            {
+                Debug.LogError($"无法将 {chartPackFilePath} 转换为 {nameof(ChartPackData)}，相关谱包无法加载！");
+                return new ChartPackLoadResult(null, chartPackFilePath, ChartPackLoadIssue.LoadOrConvertFailed);
+            }
+
+            if (!TryGetWorkspacePath(chartPackFilePath, out string workspacePath))
+            {
+                Debug.LogError($"谱包路径为空：{chartPackData.Title}，相关谱包无法加载！");
+                return new ChartPackLoadResult(null, chartPackFilePath, ChartPackLoadIssue.LoadOrConvertFailed);
+            }
+
+            ChartPackLoadIssue? issue = null;
+            if (isInternal)
+            {
+                if (chartPackData.ChartMetaDatas.Count != 4)
+                {
+                    issue = ChartPackLoadIssue.InternalChartPackChartCountIncorrect;
+                    Debug.LogWarning($"内置谱包的谱面数量不正确：{chartPackData.Title}，当前已允许加载，正式发布时应当修复");
+                }
+                else if (!IsInternalChartPackDifficultyCorrect(chartPackData))
+                {
+                    Debug.LogWarning($"内置谱包的难度顺序不正确：{chartPackData.Title}，当前已允许加载，正式发布时应当修复");
+                }
+            }
+
+            return new ChartPackLoadResult(
+                new RuntimeChartPack(chartPackData, isInternal, workspacePath),
+                chartPackFilePath,
+                issue
             );
         }
 
         /// <summary>
         /// 取谱包索引文件所在的工作区目录
         /// </summary>
-        /// <exception cref="ArgumentException">路径里取不到目录（如传入了文件名）</exception>
-        private static string GetWorkspacePath(string chartPackFilePath)
+        /// <param name="chartPackFilePath">谱包索引文件的绝对路径</param>
+        /// <param name="workspacePath">谱包工作区的绝对路径；路径无效时为空字符串</param>
+        /// <returns>能否取到工作区目录</returns>
+        private static bool TryGetWorkspacePath(string chartPackFilePath, out string workspacePath)
         {
-            string? workspacePath = Path.GetDirectoryName(PathUtil.Normalize(chartPackFilePath));
-            if (string.IsNullOrEmpty(workspacePath))
-                throw new ArgumentException($"无法获取谱包的工作区目录：{chartPackFilePath}", nameof(chartPackFilePath));
-
-            return workspacePath;
+            workspacePath = Path.GetDirectoryName(PathUtil.Normalize(chartPackFilePath)) ?? string.Empty;
+            return !string.IsNullOrEmpty(workspacePath);
         }
 
         /// <summary>
-        /// 校验内置谱包下谱面是否合规
+        /// 校验内置谱包的难度顺序
         /// </summary>
-        /// <remarks>各个难度都有且仅有一张谱面，难度与下标一致，不存在 null 难度谱面</remarks>
-        private static bool VerifyInternalChartPackMetaData(ChartPackData chartPackData)
+        /// <remarks>调用前须保证谱面数量为 4</remarks>
+        private static bool IsInternalChartPackDifficultyCorrect(ChartPackData chartPackData)
         {
-            return chartPackData.ChartMetaDatas.Count == 4 &&
-                chartPackData.ChartMetaDatas[0].Difficulty == ChartDifficulty.KuiXing &&
+            return chartPackData.ChartMetaDatas[0].Difficulty == ChartDifficulty.KuiXing &&
                 chartPackData.ChartMetaDatas[1].Difficulty == ChartDifficulty.QiMing &&
                 chartPackData.ChartMetaDatas[2].Difficulty == ChartDifficulty.TianShu &&
                 chartPackData.ChartMetaDatas[3].Difficulty == ChartDifficulty.WuYin;

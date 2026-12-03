@@ -17,11 +17,15 @@ namespace CyanStars.Chart
     /// <summary>
     /// 谱包与谱面数据模块
     /// </summary>
-    /// <remarks>负责管理谱包列表、选中状态和谱面加载入口。注意制谱器流程需要存一份深拷贝的谱包+谱面副本用于编辑。</remarks>
+    /// <remarks>
+    /// 负责管理谱包列表、选中状态和谱面加载入口。谱包列表的加载与顺序持久化在此完成，界面刷新由 UI 层负责。
+    /// 注意制谱器流程需要存一份深拷贝的谱包+谱面副本用于编辑。
+    /// </remarks>
     // ReSharper disable once ClassNeverInstantiated.Global // 由反射实例化
     public class ChartModule : BaseDataModule
     {
         private readonly List<RuntimeChartPack> runtimeChartPacks = new();
+        private Task<IReadOnlyList<ChartPackLoadResult>>? loadTask;
 
         /// <summary>
         /// 目前所有已加载的运行时谱包（只读列表）
@@ -82,22 +86,110 @@ namespace CyanStars.Chart
         #region 谱包加载管理
 
         /// <summary>
-        /// 清空已加载的谱包和谱面，并从磁盘重新加载全部谱包，包括内置和玩家谱包，不含谱面
+        /// 从磁盘重新加载全部谱包到内存，并按 Uid 恢复选中态
         /// </summary>
-        public async Task ReloadAllChartPacksAsync()
+        /// <returns>按加载顺序排列的每张谱包的结果，成功与失败项均包含在内</returns>
+        /// <remarks>
+        /// 重新扫描磁盘并替换内存中的谱包列表，只保留加载成功的谱包。原选中的谱包按 Uid 找回并重新选中，
+        /// 找不到时选中第一个；没有任何可用谱包时清空选中。并发调用时复用正在进行中的加载。
+        /// </remarks>
+        public async Task<IReadOnlyList<ChartPackLoadResult>> LoadChartPacksFromDiskAsync()
         {
-            runtimeChartPacks.Clear();
-            runtimeChartPacks.AddRange(await ChartPackDataLoader.ReloadAllAsync());
+            if (loadTask is { IsCompleted: false })
+                return await loadTask;
+
+            loadTask = LoadChartPacksFromDiskInternalAsync();
+            return await loadTask;
+        }
+
+        private async Task<IReadOnlyList<ChartPackLoadResult>> LoadChartPacksFromDiskInternalAsync()
+        {
+            string? selectedUid = SelectedRuntimeChartPack?.ChartPackData.Uid;
+            string? selectedWorkspacePath = SelectedRuntimeChartPack?.WorkspacePath;
+
+            List<ChartPackLoadResult> results = await ChartPackDataLoader.ReloadAllAsync();
+
+            var chartPacks = new List<RuntimeChartPack>(results.Count);
+            foreach (ChartPackLoadResult result in results)
+            {
+                if (result.ChartPack != null)
+                    chartPacks.Add(result.ChartPack);
+            }
+
+            SetRuntimeChartPacks(chartPacks);
+            CancelSelectChartPackData();
+
+            if (chartPacks.Count > 0)
+                SelectChartPackData(FindChartPackIndex(chartPacks, selectedUid, selectedWorkspacePath));
+
+            return results;
         }
 
         /// <summary>
-        /// 加载一个新的谱包到列表
+        /// 查找原选中谱包在新列表中的下标
         /// </summary>
-        /// <param name="chartPackFilePath">谱包索引文件的绝对路径</param>
-        /// <remarks>通过此方法增量加载的谱包视为玩家谱包</remarks>
-        public async Task AddChartPackDataFromDisk(string chartPackFilePath)
+        /// <param name="chartPacks">新加载的谱包列表</param>
+        /// <param name="selectedUid">原选中谱包的 Uid</param>
+        /// <param name="selectedWorkspacePath">原选中谱包的工作区路径</param>
+        /// <returns>原选中谱包的下标；找不到时返回 0</returns>
+        /// <remarks>Uid 为空时按工作区路径查找，用于兼容尚未写入 Uid 的谱包</remarks>
+        private static int FindChartPackIndex(
+            IReadOnlyList<RuntimeChartPack> chartPacks,
+            string? selectedUid,
+            string? selectedWorkspacePath
+        )
         {
-            runtimeChartPacks.Add(await ChartPackDataLoader.AddFromDiskAsync(chartPackFilePath));
+            if (!string.IsNullOrEmpty(selectedUid))
+            {
+                for (int i = 0; i < chartPacks.Count; i++)
+                {
+                    if (string.Equals(chartPacks[i].ChartPackData.Uid, selectedUid, StringComparison.Ordinal))
+                        return i;
+                }
+
+                return 0;
+            }
+
+            if (!string.IsNullOrEmpty(selectedWorkspacePath))
+            {
+                for (int i = 0; i < chartPacks.Count; i++)
+                {
+                    if (PathUtil.PathEquals(chartPacks[i].WorkspacePath, selectedWorkspacePath))
+                        return i;
+                }
+            }
+
+            return 0;
+        }
+
+        /// <summary>
+        /// 用已加载成功的谱包替换当前全部谱包
+        /// </summary>
+        /// <param name="chartPacks">已加载成功的谱包，顺序即展示顺序</param>
+        /// <remarks>只替换内存列表：不调整选中下标、不写磁盘、不刷新界面，调用方按需继续处理</remarks>
+        public void SetRuntimeChartPacks(IReadOnlyList<RuntimeChartPack> chartPacks)
+        {
+            runtimeChartPacks.Clear();
+            runtimeChartPacks.AddRange(chartPacks);
+        }
+
+        /// <summary>
+        /// 向列表追加一张已加载成功的谱包
+        /// </summary>
+        /// <param name="chartPack">已加载成功的谱包</param>
+        public void AddChartPack(RuntimeChartPack chartPack)
+        {
+            runtimeChartPacks.Add(chartPack);
+        }
+
+        /// <summary>
+        /// 用已加载成功的谱包替换列表中指定位置的谱包
+        /// </summary>
+        /// <param name="index">要替换的谱包下标</param>
+        /// <param name="chartPack">已加载成功的谱包</param>
+        public void ReplaceChartPack(int index, RuntimeChartPack chartPack)
+        {
+            runtimeChartPacks[index] = chartPack;
         }
 
         /// <summary>
@@ -145,27 +237,6 @@ namespace CyanStars.Chart
             return true;
         }
 
-        /// <summary>
-        /// 重载某个谱包的数据，见于在制谱器更新了内容时
-        /// </summary>
-        /// <param name="index">需要重载的谱包的下标</param>
-        public async Task ReloadChartPackDataFromDisk(int index)
-        {
-            runtimeChartPacks[index] =
-                await ChartPackDataLoader.ReloadFromDiskAsync(runtimeChartPacks[index].WorkspacePath);
-        }
-
-        /// <summary>
-        /// 清空所有谱包并加载一张谱包（仅用于测试）
-        /// </summary>
-        /// <param name="chartPackFilePath">谱包索引文件的绝对路径</param>
-        [Obsolete("仅用于测试，待选曲 UI 完善后删除")]
-        public async Task SetSingleChartPackFromDisk(string chartPackFilePath)
-        {
-            runtimeChartPacks.Clear();
-            runtimeChartPacks.Add(await ChartPackDataLoader.AddFromDiskAsync(chartPackFilePath));
-        }
-
         #endregion
 
         #region 谱包顺序管理
@@ -201,11 +272,11 @@ namespace CyanStars.Chart
         public bool MoveDown(int index) => ReorderChartPack(index, index + 1);
 
         /// <summary>
-        /// 把当前谱包顺序写入顺序文件
+        /// 把内存中的谱包顺序写入磁盘
         /// </summary>
         /// <param name="error">失败原因；成功时为空字符串</param>
         /// <returns>是否全部保存成功</returns>
-        /// <remarks>内置谱包不写入记录</remarks>
+        /// <remarks>调用前只需在内存中调整顺序，本方法一次性写盘；内置谱包不写入记录</remarks>
         public bool TrySaveChartPackOrder(out string error)
         {
             var orderedPackFolderNames = new List<string>();
