@@ -52,6 +52,8 @@ namespace CyanStars.Gameplay.MusicGame
             canvasGroup.interactable = false;
             canvasGroup.alpha = 0;
 
+            RefreshEnterButtonState();
+
             runningTween = canvasGroup.DOFade(1, args.FadeTime)
                 .SetEase(args.AnimationEase)
                 .OnComplete(() => canvasGroup.interactable = true)
@@ -81,6 +83,14 @@ namespace CyanStars.Gameplay.MusicGame
                 .SetEase(args.AnimationEase)
                 .OnComplete(() => gameObject.SetActive(false))
                 .OnKill(() => runningTween = null);
+        }
+
+        /// <summary>
+        /// 按当前是否选中谱包更新开始按钮的可用性
+        /// </summary>
+        public void RefreshEnterButtonState()
+        {
+            startButton.interactable = GameRoot.GetDataModule<ChartModule>().SelectedRuntimeChartPack != null;
         }
 
         private IEnumerator CarouselStaffStarsCor()

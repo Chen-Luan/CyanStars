@@ -63,12 +63,9 @@ namespace CyanStars.Gameplay.MusicGame
             canvasGroup.alpha = 0;
             gameObject.SetActive(true);
 
-            ClearMapItems();
-            circularMapList.ResetItems();
-            await RefreshMusicList();
+            await RefreshListAsync();
+            SelectCurrentChartPack();
 
-
-            OnSelectMap(mapItems[this.owner.CurrentSelectedMap.Index] as MapItem);
             runningTween = canvasGroup.DOFade(1, args.FadeTime)
                 .SetEase(args.AnimationEase)
                 .OnKill(() => runningTween = null);
@@ -101,6 +98,58 @@ namespace CyanStars.Gameplay.MusicGame
                     gameObject.SetActive(false);
                 })
                 .OnKill(() => runningTween = null);
+        }
+
+        /// <summary>
+        /// 按模块中的最新谱包数据重建轮盘列表，并重新应用选中态
+        /// </summary>
+        public async Task RefreshAsync()
+        {
+            await RefreshListAsync();
+            SelectCurrentChartPack();
+        }
+
+        /// <summary>
+        /// 清理旧列表并按模块中的谱包数据重新生成
+        /// </summary>
+        private async Task RefreshListAsync()
+        {
+            ClearMapItems();
+            circularMapList.ResetItems();
+            owner.CurrentSelectedMap = null;
+            await RefreshMusicList();
+        }
+
+        /// <summary>
+        /// 选中模块中当前选中的谱包
+        /// </summary>
+        private void SelectCurrentChartPack()
+        {
+            if (mapItems.Count == 0)
+            {
+                ClearSelectionPresentation();
+                return;
+            }
+
+            int index = chartModule.SelectedChartPackIndex ?? 0;
+            if (index < 0 || index >= mapItems.Count)
+                index = 0;
+
+            nextStepButton.interactable = true;
+            OnSelectMap(mapItems[index]);
+        }
+
+        /// <summary>
+        /// 清除没有可用谱包时的标题与 Staff 展示
+        /// </summary>
+        private void ClearSelectionPresentation()
+        {
+            owner.CurrentSelectedMap = null;
+            mapTitleText.text = string.Empty;
+            nextStepButton.interactable = false;
+
+            staffNames.Clear();
+            owner.StarController.ResetAllStaffGroup(staffNames);
         }
 
         /// <summary>
