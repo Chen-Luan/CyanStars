@@ -4,8 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
 using CatAsset.Runtime;
-using CyanStars.Framework;
 using CyanStars.Framework.Asset;
+using CyanStars.Framework.File;
 using CyanStars.Framework.File.AppPaths;
 using CyanStars.Gameplay.MusicGame;
 using CyanStars.Utils;
@@ -16,7 +16,7 @@ namespace CyanStars.Chart.Loading
     /// <summary>
     /// 谱包加载器 — 负责谱包的批量/增量加载和重载
     /// </summary>
-    public static class ChartPackDataLoader
+    public sealed class ChartPackDataLoader
     {
         /// <summary>
         /// 谱包索引文件的文件名
@@ -35,16 +35,32 @@ namespace CyanStars.Chart.Loading
         private const string InternalChartPackListFilePath =
             "Assets/BundleRes/ScriptObjects/InternalMap/InternalMapList.asset";
 
+        private readonly AssetManager assetManager;
+        private readonly FileManager fileManager;
+
+
+        /// <summary>
+        /// 构造函数
+        /// </summary>
+        /// <param name="assetManager">资源管理器</param>
+        /// <param name="fileManager">文件管理器</param>
+        public ChartPackDataLoader(AssetManager assetManager, FileManager fileManager)
+        {
+            this.assetManager = assetManager;
+            this.fileManager = fileManager;
+        }
+
+
         /// <summary>
         /// 从磁盘重新加载全部谱包，包括内置和玩家谱包
         /// </summary>
         /// <returns>按加载顺序排列的每张谱包的结果，成功与失败项均包含在内</returns>
         /// <remarks>内置谱包按 SO 顺序排在最前，玩家谱包按顺序文件记录的顺序排列</remarks>
-        public static async Task<List<ChartPackLoadResult>> ReloadAllAsync()
+        public async Task<List<ChartPackLoadResult>> ReloadAllAsync()
         {
             var paths = new List<string>();
 
-            using var internalListHandler = await GameRoot.Asset.LoadAssetAsync<InternalChartPackListSO>(InternalChartPackListFilePath);
+            using var internalListHandler = await assetManager.LoadAssetAsync<InternalChartPackListSO>(InternalChartPackListFilePath);
             InternalChartPackListSO internalChartPackListSO = internalListHandler.Asset;
             foreach (var path in internalChartPackListSO.ChartPackFilePaths)
             {
@@ -55,12 +71,12 @@ namespace CyanStars.Chart.Loading
             paths.AddRange(GetOrderedPlayerChartPackPaths());
 
             // 批量加载以提高效率，后续单个加载时能直接快速完成
-            using var batchAssetHandler = await GameRoot.Asset.BatchLoadAssetAsync(paths);
+            using var batchAssetHandler = await assetManager.BatchLoadAssetAsync(paths);
 
             var results = new List<ChartPackLoadResult>(paths.Count);
             for (int i = 0; i < paths.Count; i++)
             {
-                using AssetHandler<TextAsset> textHandler = GameRoot.Asset.LoadAssetAsync<TextAsset>(paths[i]);
+                using AssetHandler<TextAsset> textHandler = assetManager.LoadAssetAsync<TextAsset>(paths[i]);
 
                 if (!textHandler.IsDone)
                     await textHandler;
@@ -75,10 +91,10 @@ namespace CyanStars.Chart.Loading
         /// 扫描玩家谱包根目录的一级子文件夹，并按顺序文件返回对应的索引文件路径
         /// </summary>
         /// <returns>按展示顺序排列的谱包索引文件路径</returns>
-        private static List<string> GetOrderedPlayerChartPackPaths()
+        private List<string> GetOrderedPlayerChartPackPaths()
         {
             // TODO: 底层支持多个来源，但此处仅使用了一个固定的谱包根目录；后续视需求进一步拓展重构
-            string playerChartPacksFolderPath = GameRoot.File.GetAppPath(AppPathKind.PlayerChartPacks);
+            string playerChartPacksFolderPath = fileManager.GetAppPath(AppPathKind.PlayerChartPacks);
 
             if (!Directory.Exists(playerChartPacksFolderPath))
                 return new List<string>();
@@ -113,9 +129,9 @@ namespace CyanStars.Chart.Loading
         /// </summary>
         /// <param name="chartPackFilePath">谱包索引文件的绝对路径</param>
         /// <returns>加载结果</returns>
-        public static async Task<ChartPackLoadResult> AddFromDiskAsync(string chartPackFilePath)
+        public async Task<ChartPackLoadResult> AddFromDiskAsync(string chartPackFilePath)
         {
-            using var handler = await GameRoot.Asset.LoadAssetAsync<ChartPackData>(chartPackFilePath);
+            using var handler = await assetManager.LoadAssetAsync<ChartPackData>(chartPackFilePath);
             return CreatePlayerLoadResult(chartPackFilePath, handler.Asset, "已增量加载谱包");
         }
 
@@ -124,11 +140,11 @@ namespace CyanStars.Chart.Loading
         /// </summary>
         /// <param name="workspacePath">谱包工作区的绝对路径</param>
         /// <returns>加载结果</returns>
-        public static async Task<ChartPackLoadResult> ReloadFromDiskAsync(string workspacePath)
+        public async Task<ChartPackLoadResult> ReloadFromDiskAsync(string workspacePath)
         {
             string chartPackFilePath = PathUtil.Combine(workspacePath, ChartPackFileName);
 
-            using var reloadHandler = await GameRoot.Asset.LoadAssetAsync<ChartPackData>(chartPackFilePath);
+            using var reloadHandler = await assetManager.LoadAssetAsync<ChartPackData>(chartPackFilePath);
             return CreatePlayerLoadResult(chartPackFilePath, reloadHandler.Asset, "已增量更新谱包");
         }
 

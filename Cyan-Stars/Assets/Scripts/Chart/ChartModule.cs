@@ -26,6 +26,7 @@ namespace CyanStars.Chart
     {
         private readonly List<RuntimeChartPack> runtimeChartPacks = new();
         private Task<IReadOnlyList<ChartPackLoadResult>>? loadTask;
+        private ChartPackDataLoader chartPackLoader = null!;
 
         /// <summary>
         /// 目前所有已加载的运行时谱包（只读列表）
@@ -71,6 +72,8 @@ namespace CyanStars.Chart
         {
             TrackTypeRegistry.Initialize();
 
+            chartPackLoader = new ChartPackDataLoader(GameRoot.Asset, GameRoot.File);
+
             string chartPacksFolderPath = GameRoot.File.GetAppPath(AppPathKind.PlayerChartPacks);
             try
             {
@@ -107,7 +110,7 @@ namespace CyanStars.Chart
             string? selectedUid = SelectedRuntimeChartPack?.ChartPackData.Uid;
             string? selectedWorkspacePath = SelectedRuntimeChartPack?.WorkspacePath;
 
-            List<ChartPackLoadResult> results = await ChartPackDataLoader.ReloadAllAsync();
+            List<ChartPackLoadResult> results = await chartPackLoader.ReloadAllAsync();
 
             var chartPacks = new List<RuntimeChartPack>(results.Count);
             foreach (ChartPackLoadResult result in results)
