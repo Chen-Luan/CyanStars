@@ -39,14 +39,14 @@ namespace CyanStars.Gameplay.MusicGame
         private readonly HashSet<string> staffNames = new();
 
 
-        public void OnInit(MapSelectionPanel owner)
+        public void OnInit(MapSelectionPanel owner, ChartModule chartModule)
         {
             this.owner = owner;
+            this.chartModule = chartModule;
             canvasGroup = GetComponent<CanvasGroup>();
 
             animationElements = GetComponentsInChildren<IPageElementAnimation>(true);
 
-            chartModule = GameRoot.GetDataModule<ChartModule>();
             mapItems = new List<MapItem>();
 
             mapTitleText.text = ""; // 防止编辑器内的示例标题参与首次打开 UI 时的淡出动画

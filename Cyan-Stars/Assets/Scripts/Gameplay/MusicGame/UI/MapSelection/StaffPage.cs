@@ -24,19 +24,17 @@ namespace CyanStars.Gameplay.MusicGame
         private Tween runningTween;
 
         private MapSelectionPanel owner;
+        private ChartModule chartModule;
 
         private Coroutine staffCarouseCor;
 
 
-        public void OnInit(MapSelectionPanel owner)
+        public void OnInit(MapSelectionPanel owner, ChartModule chartModule)
         {
             this.owner = owner;
+            this.chartModule = chartModule;
 
-            startButton.onClick.AddListener(async () =>
-            {
-                ChartModule module = GameRoot.GetDataModule<ChartModule>();
-                GameRoot.ChangeProcedure<MusicGameProcedure>();
-            });
+            startButton.onClick.AddListener(() => GameRoot.ChangeProcedure<MusicGameProcedure>());
 
             canvasGroup = GetComponent<CanvasGroup>();
         }
@@ -90,7 +88,7 @@ namespace CyanStars.Gameplay.MusicGame
         /// </summary>
         public void RefreshEnterButtonState()
         {
-            startButton.interactable = GameRoot.GetDataModule<ChartModule>().SelectedRuntimeChartPack != null;
+            startButton.interactable = chartModule.SelectedRuntimeChartPack != null;
         }
 
         private IEnumerator CarouselStaffStarsCor()

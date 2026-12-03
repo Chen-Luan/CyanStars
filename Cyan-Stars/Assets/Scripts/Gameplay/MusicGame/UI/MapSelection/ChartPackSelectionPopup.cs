@@ -1,6 +1,8 @@
 #nullable enable
 
+using CyanStars.Chart;
 using CyanStars.Gameplay.ChartEditor;
+using CyanStars.Gameplay.MusicGame;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -67,6 +69,29 @@ namespace CyanStars
 
         private Canvas canvas = null!;
         private PopupEffectController popupEffectController = null!;
+
+
+        /// <summary>
+        /// 注入的选曲面板
+        /// </summary>
+        public MapSelectionPanel SelectionPanel { get; private set; } = null!;
+
+        /// <summary>
+        /// 注入的谱包数据模块
+        /// </summary>
+        public ChartModule ChartModule { get; private set; } = null!;
+
+
+        /// <summary>
+        /// 由选曲面板注入运行时依赖
+        /// </summary>
+        /// <param name="selectionPanel">选曲面板</param>
+        /// <param name="chartModule">谱包数据模块</param>
+        public void Init(MapSelectionPanel selectionPanel, ChartModule chartModule)
+        {
+            SelectionPanel = selectionPanel;
+            ChartModule = chartModule;
+        }
 
 
         private void Awake()

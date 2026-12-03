@@ -38,20 +38,28 @@ namespace CyanStars.Gameplay.MusicGame
         private float pageRatio;
         private Tween? starTween;
         private Task? uiRefreshTask;
+        private ChartModule chartModule = null!;
 
         public MapItemData? CurrentSelectedMap { get; set; }
 
 
         protected override void OnCreate()
         {
+            // 组合根：选曲面板获取一次数据模块，并注入给各页面和弹窗
+            chartModule = GameRoot.GetDataModule<ChartModule>();
+
             // 查找、初始化、注册选曲页子页面组件
             var pages = this.GetComponentsInChildren<IMapSelectionPage>(true);
             foreach (var page in pages)
             {
-                page.OnInit(this);
+                page.OnInit(this, chartModule);
                 PageDict.Add(page.GetType(), page);
                 ((Component)page).gameObject.SetActive(false);
             }
+
+            ChartPackSelectionPopup? chartPackSelectionPopup =
+                this.GetComponentInChildren<ChartPackSelectionPopup>(true);
+            chartPackSelectionPopup?.Init(this, chartModule);
 
             // 绑定各个组件回调
             autoModeToggle.onValueChanged.AddListener((isOn) =>
@@ -73,7 +81,7 @@ namespace CyanStars.Gameplay.MusicGame
         public override void OnOpen()
         {
             EnsureValidChartPackSelection();
-            showInfoButton.interactable = GameRoot.GetDataModule<ChartModule>().SelectedRuntimeChartPack != null;
+            showInfoButton.interactable = chartModule.SelectedRuntimeChartPack != null;
 
             pageRatio = 0;
             PageStack.Clear();
@@ -128,7 +136,6 @@ namespace CyanStars.Gameplay.MusicGame
         {
             EnsureValidChartPackSelection();
 
-            ChartModule chartModule = GameRoot.GetDataModule<ChartModule>();
             showInfoButton.interactable = chartModule.SelectedRuntimeChartPack != null;
 
             if (IsActive<MapListPage>())
@@ -146,7 +153,6 @@ namespace CyanStars.Gameplay.MusicGame
         /// </summary>
         private void EnsureValidChartPackSelection()
         {
-            ChartModule chartModule = GameRoot.GetDataModule<ChartModule>();
             int chartPackCount = chartModule.RuntimeChartPacks.Count;
 
             if (chartPackCount == 0)
@@ -215,7 +221,7 @@ namespace CyanStars.Gameplay.MusicGame
 
         private void OpenInfoPopup()
         {
-            RuntimeChartPack? selectedChartPack = GameRoot.GetDataModule<ChartModule>().SelectedRuntimeChartPack;
+            RuntimeChartPack? selectedChartPack = chartModule.SelectedRuntimeChartPack;
             if (selectedChartPack == null)
                 return;
 
@@ -226,7 +232,7 @@ namespace CyanStars.Gameplay.MusicGame
 
     public interface IMapSelectionPage
     {
-        void OnInit(MapSelectionPanel owner);
+        void OnInit(MapSelectionPanel owner, ChartModule chartModule);
         void OnEnter(MapSelectionPageChangeArgs args);
         void OnExit(MapSelectionPageChangeArgs args);
     }
