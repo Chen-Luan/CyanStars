@@ -11,6 +11,7 @@ namespace CyanStars.Chart.Loading
         /// 加载出的谱包；加载失败时为 null
         /// </summary>
         /// <remarks>内置谱包的谱面数量不正确时仍会返回谱包，并同时在 <see cref="Issue"/> 中记录问题</remarks>
+        /// TODO: 后续确保内置谱包始终包含 4 个谱面
         public RuntimeChartPack? ChartPack { get; }
 
         /// <summary>

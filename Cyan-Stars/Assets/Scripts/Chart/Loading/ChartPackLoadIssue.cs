@@ -11,6 +11,11 @@ namespace CyanStars.Chart.Loading
         InternalChartPackChartCountIncorrect,
 
         /// <summary>
+        /// 内置谱包的谱面数量正确，但顺序不正确
+        /// </summary>
+        InternalChartPackChartOrderIncorrect,
+
+        /// <summary>
         /// 谱包加载或转换失败
         /// </summary>
         LoadOrConvertFailed,

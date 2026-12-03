@@ -45,7 +45,6 @@ namespace CyanStars.Gameplay.MusicGame
 
         protected override void OnCreate()
         {
-            // 组合根：选曲面板获取一次数据模块，并注入给各页面和弹窗
             chartModule = GameRoot.GetDataModule<ChartModule>();
 
             // 查找、初始化、注册选曲页子页面组件
@@ -115,11 +114,6 @@ namespace CyanStars.Gameplay.MusicGame
         /// <summary>
         /// 用内存中的谱包数据刷新选曲界面
         /// </summary>
-        /// <remarks>
-        /// 不读取磁盘，也不会写入磁盘。内存中的谱包列表、顺序或选中态发生变化后调用；
-        /// 需要从磁盘同步时，先调用 <see cref="ChartModule.LoadChartPacksFromDiskAsync"/>。
-        /// 并发调用时复用正在进行中的刷新。
-        /// </remarks>
         public async Task RefreshChartPackUIAsync()
         {
             if (uiRefreshTask is { IsCompleted: false })

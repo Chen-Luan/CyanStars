@@ -7,7 +7,6 @@ using System.Threading.Tasks;
 using CyanStars.Chart.Loading;
 using CyanStars.Chart.Tracks;
 using CyanStars.Framework;
-using CyanStars.Framework.File;
 using CyanStars.Framework.File.AppPaths;
 using CyanStars.Utils;
 using UnityEngine;
@@ -18,14 +17,14 @@ namespace CyanStars.Chart
     /// 谱包与谱面数据模块
     /// </summary>
     /// <remarks>
-    /// 负责管理谱包列表、选中状态和谱面加载入口。谱包列表的加载与顺序持久化在此完成，界面刷新由 UI 层负责。
+    /// 谱包与谱面的加载数据和选中状态数据模块，以及磁盘读写门户。
     /// 注意制谱器流程需要存一份深拷贝的谱包+谱面副本用于编辑。
     /// </remarks>
     // ReSharper disable once ClassNeverInstantiated.Global // 由反射实例化
     public class ChartModule : BaseDataModule
     {
         private readonly List<RuntimeChartPack> runtimeChartPacks = new();
-        private Task<IReadOnlyList<ChartPackLoadResult>>? loadTask;
+        private Task<IReadOnlyList<ChartPackLoadResult>>? chartPackLoadTask;
         private ChartPackDataLoader chartPackLoader = null!;
 
         /// <summary>
@@ -89,7 +88,7 @@ namespace CyanStars.Chart
         #region 谱包加载管理
 
         /// <summary>
-        /// 从磁盘重新加载全部谱包到内存，并按 Uid 恢复选中态
+        /// 清空内存数据，从磁盘重新加载全部谱包到内存，并按 Uid 恢复选中态
         /// </summary>
         /// <returns>按加载顺序排列的每张谱包的结果，成功与失败项均包含在内</returns>
         /// <remarks>
@@ -98,19 +97,21 @@ namespace CyanStars.Chart
         /// </remarks>
         public async Task<IReadOnlyList<ChartPackLoadResult>> LoadChartPacksFromDiskAsync()
         {
-            if (loadTask is { IsCompleted: false })
-                return await loadTask;
+            // TODO: 考虑用 CTS
+            if (chartPackLoadTask != null && !chartPackLoadTask.IsCompleted)
+                return await chartPackLoadTask;
 
-            loadTask = LoadChartPacksFromDiskInternalAsync();
-            return await loadTask;
+            chartPackLoadTask = LoadChartPacksFromDiskInternalAsync();
+            return await chartPackLoadTask;
         }
 
         private async Task<IReadOnlyList<ChartPackLoadResult>> LoadChartPacksFromDiskInternalAsync()
         {
+            // TODO: 后续做持久化选中状态
             string? selectedUid = SelectedRuntimeChartPack?.ChartPackData.Uid;
             string? selectedWorkspacePath = SelectedRuntimeChartPack?.WorkspacePath;
 
-            List<ChartPackLoadResult> results = await chartPackLoader.ReloadAllAsync();
+            List<ChartPackLoadResult> results = await chartPackLoader.ReloadChartPacksFromDiskAsync();
 
             var chartPacks = new List<RuntimeChartPack>(results.Count);
             foreach (ChartPackLoadResult result in results)
