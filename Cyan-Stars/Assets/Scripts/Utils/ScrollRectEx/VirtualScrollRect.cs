@@ -14,9 +14,9 @@ namespace CyanStars.Utils.ScrollRectEx
     /// 虚拟纵向滚动列表
     /// </summary>
     /// <remarks>
-    /// 这个列表分为两个模块：
-    /// - 窗口化：将所有 items 扁平记录，使用一个线段树快速计算所有 items 的位置，对比正在展示的 items 计算需要展示的 items 形成 diff，对物体池做操作
-    /// - 层级化：通过上一步计算出需要 diff 后，对本次创建的 items 调整层级关系，通过 Unity 层级机制自然渲染
+    /// 列表分为两个模块：
+    /// - 窗口化：将所有 items 扁平记录，通过线段树查询可见窗口内的 items，对比当前显示集合计算 diff 并操作对象池。
+    /// - 层级化：对新创建的 items 调整父层级，利用 Unity 层级机制自然渲染。
     /// </remarks>
     public class VirtualScrollRect : ControllableScrollRect
     {
@@ -26,31 +26,36 @@ namespace CyanStars.Utils.ScrollRectEx
         [SerializeField]
         private float overscan;
 
+        // --- 运行时数据 ---
 
-        private readonly List<VirtualScrollItem> Items = new(); // 所有的物体数据，按纵向起点升序排列
-        private readonly Dictionary<VirtualScrollItem, GameObject> VisibleItems = new(); // 正在显示的物体及其实例
-        private readonly Dictionary<VirtualScrollItem, CancellationTokenSource> LoadingItems = new(); // 正在异步加载的物体及其取消令牌
-        private readonly Dictionary<string, RectTransform> LayerNameToRectTransform = new();
-        private readonly Dictionary<GameObject, (float BottomOffset, float TopOffset)> PrefabVerticalOffsets = new();
+        private readonly List<VirtualScrollItem> items = new(); // 按纵向起点升序排列
+        private readonly Dictionary<VirtualScrollItem, GameObject> visibleItems = new();
+        private readonly Dictionary<VirtualScrollItem, CancellationTokenSource> loadingItems = new();
+        private readonly Dictionary<string, RectTransform> layerNameToRectTransform = new();
+        private readonly Dictionary<GameObject, (float BottomOffset, float TopOffset)> prefabVerticalOffsets = new();
 
-        private readonly HashSet<VirtualScrollItem> NewVisibleItems = new();
-        private readonly List<VirtualScrollItem> RecycledItems = new();
-        private readonly List<VirtualScrollItem> CanceledLoads = new();
-        private readonly List<Task> LoadTasks = new();
+        private float[] segmentTreeMaxEnd = Array.Empty<float>(); // 节点记录子树的最大纵向终点
+
+        // --- 复用容器 ---
+
+        private readonly HashSet<VirtualScrollItem> newVisibleItems = new();
+        private readonly List<VirtualScrollItem> recycledItems = new();
+        private readonly List<VirtualScrollItem> canceledLoads = new();
+        private readonly List<Task> loadTasks = new();
 
         private static GameObjectPoolManager Pool => GameRoot.GameObjectPool;
-        private float[] segmentTreeMaxEnd = Array.Empty<float>(); // 线段树节点记录的子树最大纵向终点
 
+        // --- Unity 生命周期 ---
 
         protected override void Awake()
         {
             base.Awake();
 
-            if (base.content == null)
+            if (content == null)
                 throw new NullReferenceException("content is null");
 
             float pivotY = contentDirection == ContentDirection.TopToBottom ? 1f : 0f;
-            base.content.pivot = new Vector2(base.content.pivot.x, pivotY);
+            content.pivot = new Vector2(content.pivot.x, pivotY);
         }
 
         protected override void OnEnable()
@@ -69,12 +74,13 @@ namespace CyanStars.Utils.ScrollRectEx
         protected override void OnDestroy()
         {
             CancelAllLoading();
-            foreach (var pair in VisibleItems)
+            foreach (var pair in visibleItems)
                 Pool.ReleaseGameObject(pair.Key.Prefab, pair.Value);
-            VisibleItems.Clear();
+            visibleItems.Clear();
             base.OnDestroy();
         }
 
+        // --- 公开 API ---
 
         /// <summary>
         /// 按顺序预创建并排列层级
@@ -84,7 +90,7 @@ namespace CyanStars.Utils.ScrollRectEx
             foreach (string layerName in layerNames)
             {
                 RectTransform layer = GetOrCreateLayerTransform(layerName);
-                if (layer != base.content)
+                if (layer != content)
                     layer.SetAsLastSibling();
             }
         }
@@ -92,11 +98,10 @@ namespace CyanStars.Utils.ScrollRectEx
         /// <summary>
         /// 批量添加物体
         /// </summary>
-        public void AddItems(IEnumerable<VirtualScrollItem> items)
+        public void AddItems(IEnumerable<VirtualScrollItem> newItems)
         {
-            Items.AddRange(items);
-            RebuildSegmentTree();
-            _ = RefreshItemsAsync();
+            items.AddRange(newItems);
+            OnItemsChanged();
         }
 
         /// <summary>
@@ -105,78 +110,94 @@ namespace CyanStars.Utils.ScrollRectEx
         /// <param name="prefab">预制体</param>
         /// <param name="position">物体相对于 content 轴心的位置</param>
         /// <param name="ownerLayerName">层级名</param>
-        /// <remarks>此操作会立刻刷新线段树和 UI 并造成开销，如需批量添加请改用性能优化的 <see cref="AddItems" /></remarks>
+        /// <remarks>此操作会立刻刷新线段树和 UI，批量添加请使用 <see cref="AddItems"/></remarks>
         public void AddItem(GameObject prefab, Vector2 position, string ownerLayerName)
         {
-            Items.Add(new VirtualScrollItem(prefab, position, ownerLayerName));
+            items.Add(new VirtualScrollItem(prefab, position, ownerLayerName));
+            OnItemsChanged();
+        }
+
+        /// <summary>
+        /// 刷新可见窗口内的所有元素
+        /// </summary>
+        public async Task RefreshItemsAsync()
+        {
+            if (content == null || viewRect == null)
+                throw new NullReferenceException("content or viewRect is null");
+
+            (float windowMinY, float windowMaxY) = GetVisibleWindow();
+            QueryVisibleItems(windowMinY, windowMaxY, newVisibleItems);
+
+            RecycleOutOfWindowItems();
+            CancelOutOfWindowLoads();
+            LoadEnteringItems();
+
+            if (loadTasks.Count > 0)
+                await Task.WhenAll(loadTasks);
+        }
+
+        // --- 窗口刷新与异步加载 ---
+
+        private void RefreshItemsInternal(Vector2 vector2) => _ = RefreshItemsAsync();
+
+        private void OnItemsChanged()
+        {
             RebuildSegmentTree();
             _ = RefreshItemsAsync();
         }
 
-
-        private void RefreshItemsInternal(Vector2 vector2) => _ = RefreshItemsAsync();
-
-        /// <summary>
-        /// 刷新所有元素
-        /// </summary>
-        public async Task RefreshItemsAsync()
+        private void RecycleOutOfWindowItems()
         {
-            if (base.content == null || base.viewRect == null)
-                throw new NullReferenceException("content or viewRect is null");
-
-            (float windowMinY, float windowMaxY) = GetVisibleWindow();
-
-            QueryVisibleItems(windowMinY, windowMaxY, NewVisibleItems);
-
-            // 放回所有在 VisibleItems 中且不在 newVisibleItems 中的物体
-            RecycledItems.Clear();
-            foreach (var pair in VisibleItems)
+            recycledItems.Clear();
+            foreach (var pair in visibleItems)
             {
-                if (!NewVisibleItems.Contains(pair.Key))
-                    RecycledItems.Add(pair.Key);
+                if (!newVisibleItems.Contains(pair.Key))
+                    recycledItems.Add(pair.Key);
             }
 
-            foreach (var item in RecycledItems)
+            foreach (var item in recycledItems)
             {
-                if (VisibleItems.Remove(item, out GameObject? go))
+                if (visibleItems.Remove(item, out GameObject? go))
                     Pool.ReleaseGameObject(item.Prefab, go);
             }
+        }
 
-            // 仅取消已滑出窗口的加载任务，保留仍在窗口内的任务
-            CanceledLoads.Clear();
-            foreach (var pair in LoadingItems)
+        private void CancelOutOfWindowLoads()
+        {
+            canceledLoads.Clear();
+            foreach (var pair in loadingItems)
             {
-                if (!NewVisibleItems.Contains(pair.Key))
-                    CanceledLoads.Add(pair.Key);
+                if (!newVisibleItems.Contains(pair.Key))
+                    canceledLoads.Add(pair.Key);
             }
 
-            foreach (var item in CanceledLoads)
+            foreach (var item in canceledLoads)
             {
-                if (LoadingItems.Remove(item, out CancellationTokenSource? itemCts))
+                if (loadingItems.Remove(item, out CancellationTokenSource? itemCts))
                     itemCts.Cancel();
             }
+        }
 
-            // 取出不在 VisibleItems 且在 newVisibleItems 中的物体，并调整父层级
-            LoadTasks.Clear();
-            foreach (var item in NewVisibleItems)
+        private void LoadEnteringItems()
+        {
+            loadTasks.Clear();
+            foreach (var item in newVisibleItems)
             {
-                if (VisibleItems.ContainsKey(item) || LoadingItems.ContainsKey(item))
+                if (visibleItems.ContainsKey(item) || loadingItems.ContainsKey(item))
                     continue;
 
                 RectTransform parent = GetOrCreateLayerTransform(item.OwnerLayerName);
                 var itemCts = new CancellationTokenSource();
-                LoadingItems.Add(item, itemCts);
-                LoadTasks.Add(LoadItemAsync(item, parent, itemCts));
+                loadingItems.Add(item, itemCts);
+                loadTasks.Add(LoadItemAsync(item, parent, itemCts));
             }
-
-            if (LoadTasks.Count > 0)
-                await Task.WhenAll(LoadTasks);
         }
 
         private async Task LoadItemAsync(VirtualScrollItem item, RectTransform parent, CancellationTokenSource itemCts)
         {
             CancellationToken token = itemCts.Token;
             GameObject? go;
+
             try
             {
                 go = await Pool.GetGameObjectAsync(item.Prefab, parent, token);
@@ -187,8 +208,8 @@ namespace CyanStars.Utils.ScrollRectEx
             }
             finally
             {
-                if (LoadingItems.TryGetValue(item, out CancellationTokenSource? current) && ReferenceEquals(current, itemCts))
-                    LoadingItems.Remove(item);
+                if (loadingItems.TryGetValue(item, out CancellationTokenSource? current) && ReferenceEquals(current, itemCts))
+                    loadingItems.Remove(item);
                 itemCts.Dispose();
             }
 
@@ -203,16 +224,48 @@ namespace CyanStars.Utils.ScrollRectEx
 
             if (go.transform.parent != parent)
                 go.transform.SetParent(parent, false);
+
             SetItemPosition(item, go);
             go.SetActive(true);
-            VisibleItems.Add(item, go);
+            visibleItems.Add(item, go);
         }
 
         private void CancelAllLoading()
         {
-            foreach (var itemCts in LoadingItems.Values)
+            foreach (var itemCts in loadingItems.Values)
                 itemCts.Cancel();
-            LoadingItems.Clear();
+            loadingItems.Clear();
+        }
+
+        // --- 层级与位置 ---
+
+        private RectTransform GetOrCreateLayerTransform(string layerName)
+        {
+            if (layerNameToRectTransform.TryGetValue(layerName, out RectTransform? rectTransform))
+                return rectTransform;
+
+            VirtualScrollItem.ValidateLayerName(layerName);
+
+            RectTransform layerTransform;
+            if (layerName == "")
+            {
+                layerTransform = content;
+            }
+            else
+            {
+                var go = new GameObject(layerName, typeof(RectTransform));
+                layerTransform = (RectTransform)go.transform;
+                layerTransform.SetParent(content, false);
+                layerTransform.pivot = content.pivot;
+                layerTransform.anchorMin = Vector2.zero;
+                layerTransform.anchorMax = Vector2.one;
+                layerTransform.offsetMin = Vector2.zero;
+                layerTransform.offsetMax = Vector2.zero;
+                go.layer = content.gameObject.layer;
+            }
+
+            layerNameToRectTransform[layerName] = layerTransform;
+            return layerTransform;
         }
 
         private static void SetItemPosition(in VirtualScrollItem item, GameObject go)
@@ -220,50 +273,24 @@ namespace CyanStars.Utils.ScrollRectEx
             go.transform.localPosition = new Vector3(item.Position.x, item.Position.y, 0f);
         }
 
-        private RectTransform GetOrCreateLayerTransform(string layerName)
-        {
-            if (LayerNameToRectTransform.TryGetValue(layerName, out RectTransform? rectTransform))
-                return rectTransform;
-
-            VirtualScrollItem.ValidateLayerName(layerName);
-
-            RectTransform newRectTransform;
-            if (layerName == "")
-            {
-                newRectTransform = base.content;
-            }
-            else
-            {
-                var go = new GameObject(layerName, typeof(RectTransform));
-                newRectTransform = (RectTransform)go.transform;
-                newRectTransform.SetParent(base.content, false);
-                newRectTransform.pivot = base.content.pivot;
-                newRectTransform.anchorMin = Vector2.zero;
-                newRectTransform.anchorMax = Vector2.one;
-                newRectTransform.offsetMin = Vector2.zero;
-                newRectTransform.offsetMax = Vector2.zero;
-                go.layer = base.content.gameObject.layer;
-            }
-            LayerNameToRectTransform[layerName] = newRectTransform;
-            return newRectTransform;
-        }
+        // --- 线段树与范围查询 ---
 
         private void RebuildSegmentTree()
         {
-            Items.Sort((a, b) => GetItemMinY(a).CompareTo(GetItemMinY(b)));
+            items.Sort((a, b) => GetItemMinY(a).CompareTo(GetItemMinY(b)));
 
-            if (Items.Count == 0)
+            if (items.Count == 0)
             {
                 segmentTreeMaxEnd = Array.Empty<float>();
                 return;
             }
 
-            int leafCount = Mathf.NextPowerOfTwo(Items.Count);
+            int leafCount = Mathf.NextPowerOfTwo(items.Count);
             segmentTreeMaxEnd = new float[leafCount * 2];
             Array.Fill(segmentTreeMaxEnd, float.NegativeInfinity);
 
-            for (int i = 0; i < Items.Count; i++)
-                segmentTreeMaxEnd[leafCount + i] = GetItemMaxY(Items[i]);
+            for (int i = 0; i < items.Count; i++)
+                segmentTreeMaxEnd[leafCount + i] = GetItemMaxY(items[i]);
 
             for (int node = leafCount - 1; node >= 1; node--)
                 segmentTreeMaxEnd[node] = Mathf.Max(segmentTreeMaxEnd[node * 2], segmentTreeMaxEnd[node * 2 + 1]);
@@ -272,34 +299,38 @@ namespace CyanStars.Utils.ScrollRectEx
         private (float MinY, float MaxY) GetVisibleWindow()
         {
             // TODO: 若 viewRect 与 content 之间存在旋转，需转换四个角点计算包围盒
-            Rect viewportRect = base.viewRect.rect;
-            Vector3 cornerA = base.content.InverseTransformPoint(base.viewRect.TransformPoint(new Vector3(viewportRect.xMin, viewportRect.yMin)));
-            Vector3 cornerB = base.content.InverseTransformPoint(base.viewRect.TransformPoint(new Vector3(viewportRect.xMax, viewportRect.yMax)));
+            Rect viewportRect = viewRect.rect;
+            Vector3 cornerA = content.InverseTransformPoint(viewRect.TransformPoint(new Vector3(viewportRect.xMin, viewportRect.yMin)));
+            Vector3 cornerB = content.InverseTransformPoint(viewRect.TransformPoint(new Vector3(viewportRect.xMax, viewportRect.yMax)));
             return (Mathf.Min(cornerA.y, cornerB.y) - overscan, Mathf.Max(cornerA.y, cornerB.y) + overscan);
         }
 
         private void QueryVisibleItems(float windowMinY, float windowMaxY, HashSet<VirtualScrollItem> results)
         {
             results.Clear();
-            if (Items.Count == 0 || windowMinY > windowMaxY)
+            if (items.Count == 0 || windowMinY > windowMaxY)
                 return;
 
-            int low = 0;
-            int high = Items.Count;
-            while (low < high)
-            {
-                int mid = (low + high) / 2;
-                if (GetItemMinY(Items[mid]) <= windowMaxY)
-                    low = mid + 1;
-                else
-                    high = mid;
-            }
-
-            int maxIndex = low;
+            int maxIndex = FindUpperBoundByMinY(windowMaxY);
             if (maxIndex == 0)
                 return;
 
             CollectVisibleItems(1, 0, segmentTreeMaxEnd.Length / 2, maxIndex, windowMinY, results);
+        }
+
+        private int FindUpperBoundByMinY(float windowMaxY)
+        {
+            int low = 0;
+            int high = items.Count;
+            while (low < high)
+            {
+                int mid = (low + high) / 2;
+                if (GetItemMinY(items[mid]) <= windowMaxY)
+                    low = mid + 1;
+                else
+                    high = mid;
+            }
+            return low;
         }
 
         private void CollectVisibleItems(
@@ -308,15 +339,14 @@ namespace CyanStars.Utils.ScrollRectEx
             int right,
             int maxIndex,
             float windowMinY,
-            HashSet<VirtualScrollItem> results
-        )
+            HashSet<VirtualScrollItem> results)
         {
             if (left >= maxIndex || segmentTreeMaxEnd[node] < windowMinY)
                 return;
 
             if (right - left == 1)
             {
-                results.Add(Items[left]);
+                results.Add(items[left]);
                 return;
             }
 
@@ -327,7 +357,7 @@ namespace CyanStars.Utils.ScrollRectEx
 
         private (float BottomOffset, float TopOffset) GetPrefabVerticalOffsets(GameObject prefab)
         {
-            if (PrefabVerticalOffsets.TryGetValue(prefab, out var offsets))
+            if (prefabVerticalOffsets.TryGetValue(prefab, out var offsets))
                 return offsets;
 
             if (!prefab.TryGetComponent(out RectTransform rectTransform))
@@ -336,7 +366,7 @@ namespace CyanStars.Utils.ScrollRectEx
             float height = rectTransform.rect.height;
             float pivotY = rectTransform.pivot.y;
             offsets = (-height * pivotY, height * (1f - pivotY));
-            PrefabVerticalOffsets.Add(prefab, offsets);
+            prefabVerticalOffsets.Add(prefab, offsets);
             return offsets;
         }
 
