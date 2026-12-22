@@ -125,31 +125,8 @@ namespace CyanStars.Gameplay.MusicGame
         /// </summary>
         private void SelectCurrentChartPack()
         {
-            if (mapItems.Count == 0)
-            {
-                ClearSelectionPresentation();
-                return;
-            }
-
-            int index = chartModule.SelectedChartPackIndex ?? 0;
-            if (index < 0 || index >= mapItems.Count)
-                index = 0;
-
             nextStepButton.interactable = true;
-            OnSelectMap(mapItems[index]);
-        }
-
-        /// <summary>
-        /// 清除没有可用谱包时的标题与 Staff 展示
-        /// </summary>
-        private void ClearSelectionPresentation()
-        {
-            owner.CurrentSelectedMap = null;
-            mapTitleText.text = string.Empty;
-            nextStepButton.interactable = false;
-
-            staffNames.Clear();
-            owner.StarController.ResetAllStaffGroup(staffNames);
+            OnSelectMap(mapItems[chartModule.SelectedChartPackIndex]);
         }
 
         /// <summary>

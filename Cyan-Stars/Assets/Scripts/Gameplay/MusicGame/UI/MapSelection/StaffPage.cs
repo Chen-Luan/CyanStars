@@ -24,7 +24,6 @@ namespace CyanStars.Gameplay.MusicGame
         private Tween runningTween;
 
         private MapSelectionPanel owner;
-        private ChartModule chartModule;
 
         private Coroutine staffCarouseCor;
 
@@ -32,7 +31,6 @@ namespace CyanStars.Gameplay.MusicGame
         public void OnInit(MapSelectionPanel owner, ChartModule chartModule)
         {
             this.owner = owner;
-            this.chartModule = chartModule;
 
             startButton.onClick.AddListener(() => GameRoot.ChangeProcedure<MusicGameProcedure>());
 
@@ -49,8 +47,6 @@ namespace CyanStars.Gameplay.MusicGame
             gameObject.SetActive(true);
             canvasGroup.interactable = false;
             canvasGroup.alpha = 0;
-
-            RefreshEnterButtonState();
 
             runningTween = canvasGroup.DOFade(1, args.FadeTime)
                 .SetEase(args.AnimationEase)
@@ -81,14 +77,6 @@ namespace CyanStars.Gameplay.MusicGame
                 .SetEase(args.AnimationEase)
                 .OnComplete(() => gameObject.SetActive(false))
                 .OnKill(() => runningTween = null);
-        }
-
-        /// <summary>
-        /// 按当前是否选中谱包更新开始按钮的可用性
-        /// </summary>
-        public void RefreshEnterButtonState()
-        {
-            startButton.interactable = chartModule.SelectedRuntimeChartPack != null;
         }
 
         private IEnumerator CarouselStaffStarsCor()
