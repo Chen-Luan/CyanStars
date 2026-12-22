@@ -231,7 +231,7 @@ namespace CyanStars.Gameplay.ChartEditor.Model
                 return false;
 
             string relativePath = PathUtil.Combine(
-                ChartPackDataLoader.ChartPackAssetsFolder,
+                ChartPackIOHelper.ChartPackAssetsFolder,
                 targetFileName ?? handle.EntryName
             );
 

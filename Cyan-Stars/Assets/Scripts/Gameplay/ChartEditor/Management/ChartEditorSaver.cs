@@ -23,7 +23,7 @@ namespace CyanStars.Gameplay.ChartEditor.Management
     /// </remarks>
     public static class ChartEditorSaver
     {
-        private const string ChartPackFileName = ChartPackDataLoader.ChartPackFileName;
+        private const string ChartPackFileName = ChartPackIOHelper.ChartPackFileName;
 
 
         /// <summary>
