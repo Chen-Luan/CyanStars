@@ -79,6 +79,25 @@ namespace CyanStars.Gameplay.MusicGame
                 .OnKill(() => runningTween = null);
         }
 
+        /// <summary>
+        /// 重置 Staff 页的界面与协程状态
+        /// </summary>
+        public void ResetState()
+        {
+            runningTween?.Kill(false);
+            runningTween = null;
+
+            if (staffCarouseCor != null)
+                StopCoroutine(staffCarouseCor);
+            staffCarouseCor = null;
+
+            lastStaffGroupKeepTime = -1;
+            staffCarouseInterval = null;
+            canvasGroup.alpha = 1;
+            canvasGroup.interactable = false;
+            gameObject.SetActive(false);
+        }
+
         private IEnumerator CarouselStaffStarsCor()
         {
             while (true)

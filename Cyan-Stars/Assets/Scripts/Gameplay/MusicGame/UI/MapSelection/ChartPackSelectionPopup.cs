@@ -143,6 +143,16 @@ namespace CyanStars
         }
 
 
+        /// <summary>
+        /// 关闭弹窗并重置弹窗与列表状态
+        /// </summary>
+        public void ResetState()
+        {
+            canvas.enabled = false;
+            popupEffectController.ResetState();
+            chartPackScrollRect.ClearCells();
+        }
+
         public async void OpenCanvas()
         {
             if (canvas.enabled)
@@ -150,12 +160,28 @@ namespace CyanStars
 
             canvas.enabled = true;
             RefreshChartPackList();
-            await popupEffectController.ShowPopupCanvas();
+            try
+            {
+                await popupEffectController.ShowPopupCanvas();
+            }
+            catch (OperationCanceledException)
+            {
+                // 被后续操作或重置取消
+            }
         }
 
         private async void CloseCanvas()
         {
-            await popupEffectController.HidePopupCanvas();
+            try
+            {
+                await popupEffectController.HidePopupCanvas();
+            }
+            catch (OperationCanceledException)
+            {
+                // 被后续操作或重置取消，不再触发关闭完成回调
+                return;
+            }
+
             canvas.enabled = false;
             OnClosed?.Invoke();
         }

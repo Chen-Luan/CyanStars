@@ -95,26 +95,35 @@ namespace CyanStars.Gameplay.MusicGame
             StarController.GenerateStars();
         }
 
+        /// <summary>
+        /// 重置选曲面板及其子组件的全部状态
+        /// </summary>
+        /// <remarks>面板回收前调用，避免下次从对象池取回时残留上次界面与数据状态</remarks>
+        public void ResetState()
+        {
+            starTween?.Kill();
+            starTween = null;
+            pageRatio = 0;
+            CurrentSelectedMap = null;
+
+            foreach (IMapSelectionPage page in PageDict.Values)
+            {
+                page.ResetState();
+            }
+
+            PageStack.Clear();
+
+            autoModeToggle.SetIsOnWithoutNotify(
+                GameRoot.GetDataModule<MusicGamePlayingDataModule>().IsAutoMode);
+            chartPackInfoPopup.ResetState();
+            chartPackSelectionPopup.ResetState();
+            StarController.ResetState();
+        }
+
         public override void OnClose()
         {
             showInfoButton.onClick.RemoveListener(OpenInfoPopup);
-
-            if (starTween?.IsPlaying() ?? false)
-            {
-                starTween.Kill();
-                starTween = null;
-            }
-
-            var args = new MapSelectionPageChangeArgs()
-            {
-                FadeTime = 0f
-            };
-            while (PageStack.Count > 0)
-            {
-                var page = PageStack.Pop();
-                page.OnExit(args);
-            }
-
+            ResetState();
             base.OnClose();
         }
 
@@ -220,6 +229,7 @@ namespace CyanStars.Gameplay.MusicGame
         void OnInit(MapSelectionPanel owner, ChartModule chartModule);
         void OnEnter(MapSelectionPageChangeArgs args);
         void OnExit(MapSelectionPageChangeArgs args);
+        void ResetState();
     }
 
     public struct MapSelectionPageChangeArgs

@@ -28,66 +28,86 @@ namespace CyanStars.Gameplay.ChartEditor
         private CanvasGroup canvasGroup = null!;
         private RectTransform rectTransform = null!;
         private Tween? activeSequence;
+        private int operationVersion;
 
         private void Awake()
         {
             canvasGroup = GetComponent<CanvasGroup>();
             rectTransform = (transform as RectTransform)!;
-            canvasGroup.alpha = 0;
-            rectTransform.localScale = new Vector3(closedScale, closedScale, closedScale);
+            ApplyClosedState();
         }
 
+
+        /// <summary>
+        /// 立即重置弹窗的显示状态与动画
+        /// </summary>
+        /// <remarks>会使正在播放的打开或关闭动画任务抛出 <see cref="OperationCanceledException"/></remarks>
+        public void ResetState()
+        {
+            operationVersion++;
+            activeSequence?.Kill();
+            activeSequence = null;
+            ApplyClosedState();
+        }
 
         /// <summary>
         /// 播放弹窗打开动画
         /// </summary>
         /// <exception cref="OperationCanceledException">
-        /// 动画被 CancellationToken 取消
+        /// 动画被取消、被新操作取代或被重置
         /// </exception>
         /// <remarks>
         /// 建议在调用前手动启用 Canvas 组件
         /// </remarks>
-        public async Task ShowPopupCanvas(CancellationToken token = default)
+        public Task ShowPopupCanvas(CancellationToken token = default)
         {
-            activeSequence?.Kill();
-            activeSequence = null;
-
-            token.ThrowIfCancellationRequested();
-
-            activeSequence = DOTween.Sequence()
-                .Append(canvasGroup.DOFade(1, tweenDuration))
-                .Join(rectTransform.DOScale(1, tweenDuration))
-                .SetEase(Ease.OutQuad)
-                .SetUpdate(true)
-                .SetLink(gameObject);
-
-            await AwaitTweenSafely(activeSequence, token);
+            return PlayAsync(1f, 1f, token);
         }
 
         /// <summary>
         /// 播放弹窗关闭动画
         /// </summary>
         /// <exception cref="OperationCanceledException">
-        /// 动画被 CancellationToken 取消
+        /// 动画被取消、被新操作取代或被重置
         /// </exception>
         /// <remarks>
         /// 可以通过返回值来在播放完毕后禁用 Canvas 组件
         /// </remarks>
-        public async Task HidePopupCanvas(CancellationToken token = default)
+        public Task HidePopupCanvas(CancellationToken token = default)
         {
+            return PlayAsync(0f, closedScale, token);
+        }
+
+        private async Task PlayAsync(float targetAlpha, float targetScale, CancellationToken token)
+        {
+            int version = ++operationVersion;
             activeSequence?.Kill();
             activeSequence = null;
 
             token.ThrowIfCancellationRequested();
 
-            activeSequence = DOTween.Sequence()
-                .Append(canvasGroup.DOFade(0f, tweenDuration))
-                .Join(rectTransform.DOScale(closedScale, tweenDuration))
+            Tween sequence = DOTween.Sequence()
+                .Append(canvasGroup.DOFade(targetAlpha, tweenDuration))
+                .Join(rectTransform.DOScale(targetScale, tweenDuration))
                 .SetEase(Ease.OutQuad)
                 .SetUpdate(true)
                 .SetLink(gameObject);
+            activeSequence = sequence;
 
-            await AwaitTweenSafely(activeSequence, token);
+            await AwaitTweenSafely(sequence, token);
+
+            if (version != operationVersion)
+            {
+                throw new OperationCanceledException();
+            }
+
+            activeSequence = null;
+        }
+
+        private void ApplyClosedState()
+        {
+            canvasGroup.alpha = 0;
+            rectTransform.localScale = new Vector3(closedScale, closedScale, closedScale);
         }
 
 

@@ -36,6 +36,10 @@ namespace CyanStars.Gameplay.MusicGame
         private ChartModule chartModule;
         private List<MapItem> mapItems;
 
+        private Task currentRefreshTask = Task.CompletedTask;
+        private int pageVersion;
+        private int refreshVersion;
+
         private readonly HashSet<string> staffNames = new();
 
 
@@ -60,11 +64,17 @@ namespace CyanStars.Gameplay.MusicGame
                 runningTween.Kill(true);
             }
 
+            int version = ++pageVersion;
+
             canvasGroup.alpha = 0;
             gameObject.SetActive(true);
 
-            await RefreshListAsync();
-            SelectCurrentChartPack();
+            StartRefresh();
+            await WaitForLatestRefreshAsync();
+            if (version != pageVersion)
+            {
+                return;
+            }
 
             runningTween = canvasGroup.DOFade(1, args.FadeTime)
                 .SetEase(args.AnimationEase)
@@ -78,6 +88,9 @@ namespace CyanStars.Gameplay.MusicGame
 
         public void OnExit(MapSelectionPageChangeArgs args)
         {
+            pageVersion++;
+            refreshVersion++;
+
             if (runningTween?.IsPlaying() ?? false)
             {
                 runningTween.Kill(true);
@@ -101,23 +114,76 @@ namespace CyanStars.Gameplay.MusicGame
         }
 
         /// <summary>
+        /// 重置列表页的界面与数据状态
+        /// </summary>
+        public void ResetState()
+        {
+            pageVersion++;
+            refreshVersion++;
+
+            runningTween?.Kill(false);
+            runningTween = null;
+            ClearMapItems();
+            circularMapList.ResetItems();
+            staffNames.Clear();
+
+            mapTitleText.DOKill();
+            mapTitleText.text = "";
+            mapTitleText.alpha = 1;
+            nextStepButton.interactable = true;
+
+            foreach (var elem in animationElements)
+            {
+                elem.ResetState();
+            }
+
+            canvasGroup.alpha = 1;
+            gameObject.SetActive(false);
+        }
+
+        /// <summary>
         /// 按模块中的最新谱包数据重建轮盘列表，并重新应用选中态
         /// </summary>
-        public async Task RefreshAsync()
+        public Task RefreshAsync()
         {
-            await RefreshListAsync();
-            SelectCurrentChartPack();
+            return StartRefresh();
+        }
+
+        private Task StartRefresh()
+        {
+            int version = ++refreshVersion;
+            currentRefreshTask = RefreshListAsync(version);
+            return currentRefreshTask;
+        }
+
+        private async Task WaitForLatestRefreshAsync()
+        {
+            while (true)
+            {
+                Task task = currentRefreshTask;
+                await task;
+                if (ReferenceEquals(task, currentRefreshTask))
+                {
+                    return;
+                }
+            }
         }
 
         /// <summary>
         /// 清理旧列表并按模块中的谱包数据重新生成
         /// </summary>
-        private async Task RefreshListAsync()
+        private async Task RefreshListAsync(int version)
         {
             ClearMapItems();
             circularMapList.ResetItems();
             owner.CurrentSelectedMap = null;
-            await RefreshMusicList();
+
+            if (!await RefreshMusicList(version) || version != refreshVersion)
+            {
+                return;
+            }
+
+            SelectCurrentChartPack();
         }
 
         /// <summary>
@@ -150,20 +216,40 @@ namespace CyanStars.Gameplay.MusicGame
         /// <summary>
         /// 刷新谱面列表
         /// </summary>
-        private async Task RefreshMusicList()
+        /// <returns>刷新完成且未被新刷新取代时返回 true</returns>
+        private async Task<bool> RefreshMusicList(int version)
         {
             IReadOnlyList<RuntimeChartPack> chartPacks = chartModule.RuntimeChartPacks;
 
             for (int i = 0; i < chartPacks.Count; i++)
             {
+                if (version != refreshVersion)
+                {
+                    return false;
+                }
+
                 RuntimeChartPack runtimeChartPack = chartPacks[i];
-                MapItemData data = MapItemData.Create(i, runtimeChartPack);
                 MapItem mapItem = await GameRoot.UI.GetUIItemAsync<MapItem>(mapItemTemplate, circularMapList.transform);
+                if (version != refreshVersion)
+                {
+                    GameRoot.UI.ReleaseUIItem(mapItem);
+                    return false;
+                }
+
+                MapItemData data = MapItemData.Create(i, runtimeChartPack);
                 await mapItem.Init(data);
+                if (version != refreshVersion)
+                {
+                    GameRoot.UI.ReleaseUIItem(mapItem);
+                    return false;
+                }
+
                 circularMapList.AddItem(mapItem);
                 mapItems.Add(mapItem);
                 mapItem.OnSelect += OnSelectMap;
             }
+
+            return version == refreshVersion;
         }
 
         private void OnSelectMap(MapItem mapItem)
