@@ -1,8 +1,13 @@
 #nullable enable
 
+using System;
 using CyanStars.Chart;
+using CyanStars.Framework;
 using CyanStars.Gameplay.ChartEditor;
+using CyanStars.Gameplay.ChartEditor.Procedure;
 using CyanStars.Gameplay.MusicGame;
+using CyanStars.Utils.ScrollRectEx;
+using CyanStars.Utils.SelectableUI;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -11,7 +16,7 @@ namespace CyanStars
 {
     [RequireComponent(typeof(Canvas))]
     [RequireComponent(typeof(PopupEffectController))]
-    public class ChartPackSelectionPopup : MonoBehaviour
+    public class ChartPackSelectionPopup : MonoBehaviour, LoopScrollDataSource
     {
         [SerializeField]
         private Button closePopupButton = null!;
@@ -30,7 +35,10 @@ namespace CyanStars
 
 
         [SerializeField]
-        private GameObject chartPacksContentObject = null!;
+        private LoopVerticalScrollRect chartPackScrollRect = null!;
+
+        [SerializeField]
+        private LoopScrollGameObjectPoolSource chartPackPrefabSource = null!;
 
         [SerializeField]
         private GameObject chartsContentObject = null!;
@@ -40,13 +48,25 @@ namespace CyanStars
         private Button copyChartPackButton = null!;
 
         [SerializeField]
+        private SelectableStateObserver copyChartPackStateObserver = null!;
+
+        [SerializeField]
         private Button moveUpChartPackButton = null!;
+
+        [SerializeField]
+        private SelectableStateObserver moveUpChartPackStateObserver = null!;
 
         [SerializeField]
         private Button moveDownChartPackButton = null!;
 
         [SerializeField]
+        private SelectableStateObserver moveDownChartPackStateObserver = null!;
+
+        [SerializeField]
         private Button deleteChartPackButton = null!;
+
+        [SerializeField]
+        private SelectableStateObserver deleteChartPackStateObserver = null!;
 
 
         [SerializeField]
@@ -69,39 +89,59 @@ namespace CyanStars
 
         private Canvas canvas = null!;
         private PopupEffectController popupEffectController = null!;
-
-
-        /// <summary>
-        /// 注入的选曲面板
-        /// </summary>
-        public MapSelectionPanel SelectionPanel { get; private set; } = null!;
+        private ChartModule chartModule = null!;
 
         /// <summary>
-        /// 注入的谱包数据模块
+        /// 弹窗关闭完成时触发
         /// </summary>
-        public ChartModule ChartModule { get; private set; } = null!;
+        public event Action? OnClosed;
 
 
         /// <summary>
         /// 由选曲面板注入运行时依赖
         /// </summary>
-        /// <param name="selectionPanel">选曲面板</param>
-        /// <param name="chartModule">谱包数据模块</param>
-        public void Init(MapSelectionPanel selectionPanel, ChartModule chartModule)
+        public void Init(ChartModule chartModule)
         {
-            SelectionPanel = selectionPanel;
-            ChartModule = chartModule;
-        }
+            this.chartModule = chartModule;
 
-
-        private void Awake()
-        {
             canvas = GetComponent<Canvas>();
             popupEffectController = GetComponent<PopupEffectController>();
+
+            canvas.enabled = false;
+            chartPackScrollRect.prefabSource = chartPackPrefabSource;
+            chartPackScrollRect.dataSource = this;
+
+            chartPackPathText.text = $"社区谱包目录\n{ChartModule.PlayerChartPacksRootPath}";
         }
 
-        private void OnEnable() => closePopupButton.onClick.AddListener(CloseCanvas);
-        private void OnDisable() => closePopupButton.onClick.RemoveListener(CloseCanvas);
+        private void OnEnable()
+        {
+            closePopupButton.onClick.AddListener(CloseCanvas);
+
+            createChartPackButton.onClick.AddListener(OnCreateChartPackButtonClicked);
+            importChartPackButton.onClick.AddListener(OnImportChartPackButtonClicked);
+            openChartPackFolderButton.onClick.AddListener(OnOpenChartPackFolderButtonClicked);
+            copyChartPackButton.onClick.AddListener(OnCopyChartPackButtonClicked);
+            moveUpChartPackButton.onClick.AddListener(OnMoveUpChartPackButtonClicked);
+            moveDownChartPackButton.onClick.AddListener(OnMoveDownChartPackButtonClicked);
+            deleteChartPackButton.onClick.AddListener(OnDeleteChartPackButtonClicked);
+            createChartButton.onClick.AddListener(OnCreateChartButtonClicked);
+        }
+
+        private void OnDisable()
+        {
+            closePopupButton.onClick.RemoveListener(CloseCanvas);
+
+            createChartPackButton.onClick.RemoveListener(OnCreateChartPackButtonClicked);
+            importChartPackButton.onClick.RemoveListener(OnImportChartPackButtonClicked);
+            openChartPackFolderButton.onClick.RemoveListener(OnOpenChartPackFolderButtonClicked);
+            copyChartPackButton.onClick.RemoveListener(OnCopyChartPackButtonClicked);
+            moveUpChartPackButton.onClick.RemoveListener(OnMoveUpChartPackButtonClicked);
+            moveDownChartPackButton.onClick.RemoveListener(OnMoveDownChartPackButtonClicked);
+            deleteChartPackButton.onClick.RemoveListener(OnDeleteChartPackButtonClicked);
+            createChartButton.onClick.RemoveListener(OnCreateChartButtonClicked);
+        }
+
 
         public async void OpenCanvas()
         {
@@ -109,6 +149,7 @@ namespace CyanStars
                 return;
 
             canvas.enabled = true;
+            RefreshChartPackList();
             await popupEffectController.ShowPopupCanvas();
         }
 
@@ -116,6 +157,127 @@ namespace CyanStars
         {
             await popupEffectController.HidePopupCanvas();
             canvas.enabled = false;
+            OnClosed?.Invoke();
+        }
+
+        public void ProvideData(Transform transform, int idx)
+        {
+            ChartPackListItem item = transform.GetComponent<ChartPackListItem>();
+            if (item == null)
+                throw new MissingComponentException($"谱包列表项缺少 {nameof(ChartPackListItem)} 组件");
+
+            RuntimeChartPack chartPack = chartModule.RuntimeChartPacks[idx];
+            item.Bind(
+                idx,
+                chartPack.ChartPackData.Title,
+                chartPack.IsInternal,
+                chartModule.SelectedChartPackIndex == idx,
+                OnChartPackItemSelected
+            );
+        }
+
+        private void RefreshChartPackList()
+        {
+            chartPackScrollRect.totalCount = chartModule.RuntimeChartPacks.Count;
+            chartPackScrollRect.RefillCells();
+            UpdateChartPackActionButtons();
+        }
+
+        private void UpdateChartPackActionButtons()
+        {
+            int selectedIndex = chartModule.SelectedChartPackIndex;
+            copyChartPackStateObserver.SetInteractable(true);
+            moveUpChartPackStateObserver.SetInteractable(chartModule.CanMoveUp(selectedIndex));
+            moveDownChartPackStateObserver.SetInteractable(chartModule.CanMoveDown(selectedIndex));
+            deleteChartPackStateObserver.SetInteractable(chartModule.CanDeleteChartPack(selectedIndex));
+        }
+
+        private void OnChartPackItemSelected(int index)
+        {
+            if (chartModule.SelectedChartPackIndex == index)
+                return;
+
+            chartModule.SelectChartPackData(index);
+            RefreshChartPackView();
+        }
+
+        private void OnCreateChartPackButtonClicked()
+        {
+            chartModule.CreateNewChartPack();
+            GameRoot.ChangeProcedure<ChartEditorProcedure>();
+        }
+
+        private void OnCreateChartButtonClicked()
+        {
+            chartModule.CreateNewChart();
+            GameRoot.ChangeProcedure<ChartEditorProcedure>();
+        }
+
+        private void OnImportChartPackButtonClicked()
+        {
+            if (!GameRoot.File.Environment.CanImportExternalFolder)
+            {
+                Debug.LogWarning("当前平台暂不支持导入外部谱包");
+                return;
+            }
+
+            GameRoot.File.TryOpenLoadFolderPathBrowser(OnImportFolderSelected, null, "选择谱包文件夹");
+        }
+
+        private async void OnImportFolderSelected(string sourceFolderPath)
+        {
+            if (await chartModule.ImportChartPackAsync(sourceFolderPath) != null)
+                OnChartPackListChanged();
+        }
+
+        private static void OnOpenChartPackFolderButtonClicked()
+        {
+            Application.OpenURL(new Uri(ChartModule.PlayerChartPacksRootPath).AbsoluteUri);
+        }
+
+        private async void OnCopyChartPackButtonClicked()
+        {
+            int selectedIndex = chartModule.SelectedChartPackIndex;
+            if (await chartModule.CopyChartPackAsync(selectedIndex) != null)
+                OnChartPackListChanged();
+        }
+
+        private void OnMoveUpChartPackButtonClicked() => MoveSelectedChartPack(true);
+        private void OnMoveDownChartPackButtonClicked() => MoveSelectedChartPack(false);
+
+        private void MoveSelectedChartPack(bool moveUp)
+        {
+            int selectedIndex = chartModule.SelectedChartPackIndex;
+            bool moved = moveUp
+                ? chartModule.MoveUp(selectedIndex)
+                : chartModule.MoveDown(selectedIndex);
+            if (!moved)
+                return;
+
+            OnChartPackListChanged();
+        }
+
+        private void OnDeleteChartPackButtonClicked()
+        {
+            if (chartModule.DeleteChartPack(chartModule.SelectedChartPackIndex))
+                OnChartPackListChanged();
+        }
+
+        private void OnChartPackListChanged()
+        {
+            RefreshChartPackView();
+        }
+
+        private void RefreshChartPackView()
+        {
+            if (chartPackScrollRect.totalCount != chartModule.RuntimeChartPacks.Count)
+            {
+                RefreshChartPackList();
+                return;
+            }
+
+            chartPackScrollRect.RefreshCells();
+            UpdateChartPackActionButtons();
         }
     }
 }

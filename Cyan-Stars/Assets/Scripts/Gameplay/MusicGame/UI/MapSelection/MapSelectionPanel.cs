@@ -24,7 +24,13 @@ namespace CyanStars.Gameplay.MusicGame
         private Button backButton = null!;
 
         [SerializeField]
+        private Button openChartPackPopupButton = null!;
+
+        [SerializeField]
         private Button showInfoButton = null!;
+
+        [SerializeField]
+        private ChartPackSelectionPopup chartPackSelectionPopup = null!;
 
         [SerializeField]
         private ChartPackInfoPopup chartPackInfoPopup = null!;
@@ -47,6 +53,10 @@ namespace CyanStars.Gameplay.MusicGame
         {
             chartModule = GameRoot.GetDataModule<ChartModule>();
 
+            chartPackSelectionPopup.Init(chartModule);
+            chartPackSelectionPopup.OnClosed += chartModule.SaveLoadedChartPackOrder;
+            chartPackSelectionPopup.OnClosed += OnChartPackSelectionPopupClosed;
+
             // 查找、初始化、注册选曲页子页面组件
             var pages = this.GetComponentsInChildren<IMapSelectionPage>(true);
             foreach (var page in pages)
@@ -55,10 +65,6 @@ namespace CyanStars.Gameplay.MusicGame
                 PageDict.Add(page.GetType(), page);
                 ((Component)page).gameObject.SetActive(false);
             }
-
-            ChartPackSelectionPopup? chartPackSelectionPopup =
-                this.GetComponentInChildren<ChartPackSelectionPopup>(true);
-            chartPackSelectionPopup?.Init(this, chartModule);
 
             // 绑定各个组件回调
             autoModeToggle.onValueChanged.AddListener((isOn) =>
@@ -75,13 +81,11 @@ namespace CyanStars.Gameplay.MusicGame
                     // TODO: 返回到主菜单
                 }
             });
+            openChartPackPopupButton.onClick.AddListener(chartPackSelectionPopup.OpenCanvas);
         }
 
         public override void OnOpen()
         {
-            EnsureValidChartPackSelection();
-            showInfoButton.interactable = chartModule.SelectedRuntimeChartPack != null;
-
             pageRatio = 0;
             PageStack.Clear();
 
@@ -101,7 +105,10 @@ namespace CyanStars.Gameplay.MusicGame
                 starTween = null;
             }
 
-            var args = new MapSelectionPageChangeArgs() { FadeTime = 0f };
+            var args = new MapSelectionPageChangeArgs()
+            {
+                FadeTime = 0f
+            };
             while (PageStack.Count > 0)
             {
                 var page = PageStack.Pop();
@@ -109,6 +116,18 @@ namespace CyanStars.Gameplay.MusicGame
             }
 
             base.OnClose();
+        }
+
+        public override void OnDestroy()
+        {
+            chartPackSelectionPopup.OnClosed -= chartModule.SaveLoadedChartPackOrder;
+            chartPackSelectionPopup.OnClosed -= OnChartPackSelectionPopupClosed;
+            base.OnDestroy();
+        }
+
+        private void OnChartPackSelectionPopupClosed()
+        {
+            _ = RefreshChartPackUIAsync();
         }
 
         /// <summary>
@@ -128,40 +147,9 @@ namespace CyanStars.Gameplay.MusicGame
 
         private async Task RefreshChartPackUIInternalAsync()
         {
-            EnsureValidChartPackSelection();
-
-            showInfoButton.interactable = chartModule.SelectedRuntimeChartPack != null;
-
             if (IsActive<MapListPage>())
             {
                 await ((MapListPage)PageDict[typeof(MapListPage)]).RefreshAsync();
-            }
-            else if (IsActive<StaffPage>())
-            {
-                ((StaffPage)PageDict[typeof(StaffPage)]).RefreshEnterButtonState();
-            }
-        }
-
-        /// <summary>
-        /// 确保模块中存在合法的选中谱包
-        /// </summary>
-        private void EnsureValidChartPackSelection()
-        {
-            int chartPackCount = chartModule.RuntimeChartPacks.Count;
-
-            if (chartPackCount == 0)
-            {
-                chartModule.CancelSelectChartPackData();
-                return;
-            }
-
-            if (chartModule.SelectedChartPackIndex == null)
-            {
-                chartModule.SelectChartPackData(0);
-            }
-            else if (chartModule.SelectedChartPackIndex.Value >= chartPackCount)
-            {
-                chartModule.SelectChartPackData(chartPackCount - 1);
             }
         }
 
@@ -173,7 +161,10 @@ namespace CyanStars.Gameplay.MusicGame
                 return;
             }
 
-            var args = new MapSelectionPageChangeArgs() { FadeTime = 1.2f, AnimationEase = Ease.OutQuart };
+            var args = new MapSelectionPageChangeArgs()
+            {
+                FadeTime = 1.2f, AnimationEase = Ease.OutQuart
+            };
 
             var currentPage = PageStack.Count > 0 ? PageStack.Peek() : null;
 
@@ -194,7 +185,10 @@ namespace CyanStars.Gameplay.MusicGame
 
         private void BackToPrePage()
         {
-            var args = new MapSelectionPageChangeArgs() { FadeTime = 1.2f, AnimationEase = Ease.OutQuart };
+            var args = new MapSelectionPageChangeArgs()
+            {
+                FadeTime = 1.2f, AnimationEase = Ease.OutQuart
+            };
 
             if (starTween?.IsPlaying() ?? false)
                 starTween.Kill(false);
@@ -215,10 +209,7 @@ namespace CyanStars.Gameplay.MusicGame
 
         private void OpenInfoPopup()
         {
-            RuntimeChartPack? selectedChartPack = chartModule.SelectedRuntimeChartPack;
-            if (selectedChartPack == null)
-                return;
-
+            RuntimeChartPack selectedChartPack = chartModule.SelectedRuntimeChartPack;
             chartPackInfoPopup.SetInfoRawText(selectedChartPack.ChartPackData.ChartPackInfo);
             chartPackInfoPopup.gameObject.SetActive(true);
         }
