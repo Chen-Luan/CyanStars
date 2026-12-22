@@ -61,8 +61,12 @@ namespace CyanStars.Gameplay.ChartEditor.Procedure
             sceneRoot!.gameObject.SetActive(false);
 
             var chartModule = GameRoot.GetDataModule<ChartModule>();
-            if (chartModule.SelectedChartPackIndex != null && chartModule.SelectedChartIndex != null)
-                await chartModule.LoadChartDataAsync();
+
+            RuntimeChartPack chartPack = chartModule.SelectedRuntimeChartPack;
+            int chartMetadataIndex = chartModule.SelectedChartIndex
+                ?? throw new InvalidOperationException("进入制谱器时未选中谱面");
+            ChartData chartData = chartModule.ChartData
+                ?? throw new InvalidOperationException("进入制谱器时谱面数据为空");
 
             List<string> assetsToInit = ChartEditorAssetHelper.AllPaths;
             await GameRoot.Asset.BatchLoadAssetAsync(assetsToInit).BindTo(sceneRoot.gameObject);
@@ -70,7 +74,7 @@ namespace CyanStars.Gameplay.ChartEditor.Procedure
             sceneRoot.gameObject.SetActive(true);
 
             // 初始化场景
-            sceneRoot.InitSceneRoot();
+            sceneRoot.InitSceneRoot(chartPack, chartMetadataIndex, chartData);
         }
 
         public override void OnUpdate(float deltaTime)

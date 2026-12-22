@@ -70,7 +70,6 @@ namespace CyanStars.Gameplay.ChartEditor.Management
             int chartMetadataIndex,
             ChartPackData chartPackData,
             ChartData chartData,
-            bool initialHasUnsavedChanges,
             ChartEditorMusicManager musicManager,
             ChartEditorNoteAudioManager chartEditorNoteAudioManager,
             ShortcutManager shortcutManager,
@@ -80,7 +79,7 @@ namespace CyanStars.Gameplay.ChartEditor.Management
             var commandStack = GameRoot.GetDataModule<ChartEditorDataModule>().CommandStack;
 
             // 初始化命令栈，开始追踪未保存数据
-            commandStack.Init(initialHasUnsavedChanges);
+            commandStack.Init();
 
             model = new ChartEditorModel(workspacePath, chartMetadataIndex, chartPackData, chartData);
 
