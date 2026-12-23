@@ -920,17 +920,25 @@ namespace CyanStars.Chart
         }
 
         /// <summary>
-        /// 加载预选的谱面
+        /// 加载当前选中的谱面
         /// </summary>
-        public async Task LoadChartDataAsync()
+        public async Task LoadSelectedChartDataAsync()
         {
-            if (SelectedChartIndex == null)
+            if (SelectedChartIndex is not int chartIndex)
             {
                 Debug.LogError("尚未选择谱面，未加载谱面数据。");
                 return;
             }
 
-            ChartData = await ChartDataLoader.LoadAsync(SelectedRuntimeChartPack, SelectedChartIndex.Value);
+            RuntimeChartPack chartPack = SelectedRuntimeChartPack;
+            ChartData? chartData = await ChartDataLoader.LoadAsync(chartPack, chartIndex);
+            if (SelectedRuntimeChartPack != chartPack || SelectedChartIndex != chartIndex)
+            {
+                Debug.LogWarning("谱面加载完成时选中项已变化，丢弃本次加载结果");
+                return;
+            }
+
+            ChartData = chartData;
         }
 
         #endregion

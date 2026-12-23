@@ -238,7 +238,7 @@ namespace CyanStars
             if (!chartModule.CreateNewChart(chartModule.SelectedChartPackIndex))
                 return;
 
-            await chartModule.LoadChartDataAsync();
+            await chartModule.LoadSelectedChartDataAsync();
             if (chartModule.ChartData == null)
                 return;
 
