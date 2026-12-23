@@ -10,7 +10,6 @@ using CyanStars.Chart.Loading;
 using CyanStars.Chart.Tracks;
 using CyanStars.Framework;
 using CyanStars.Framework.File.AppPaths;
-using CyanStars.Framework.File.Serialization;
 using CyanStars.Framework.File.Transfer;
 using CyanStars.Utils;
 using UnityEngine;
@@ -224,7 +223,7 @@ namespace CyanStars.Chart
                 return false;
 
             RuntimeChartPack chartPack = runtimeChartPacks[index];
-            if (!TryDeleteChartPackFolder(chartPack.WorkspacePath, out string deleteError))
+            if (!ChartPackWorkspaceStorage.TryDeleteChartPackFolder(chartPack.WorkspacePath, out string deleteError))
             {
                 Debug.LogError(deleteError);
                 return false;
@@ -250,8 +249,9 @@ namespace CyanStars.Chart
             string copiedChartPackFilePath =
                 PathUtil.Combine(copiedFolderPath, ChartPackIOHelper.ChartPackFileName);
             ChartPackData copiedData = CreateChartPackCopyWithNewUids(source.ChartPackData);
-            if (!TryWriteChartPackData(copiedChartPackFilePath, copiedData))
+            if (!ChartPackWorkspaceStorage.TryWriteChartPackData(copiedChartPackFilePath, copiedData, out string error))
             {
+                Debug.LogError(error);
                 CleanupCopiedChartPackFolder(copiedFolderPath);
                 return null;
             }
@@ -334,7 +334,13 @@ namespace CyanStars.Chart
                     File.WriteAllBytes(targetFilePath, handler.Asset);
                 }
 
-                return TryWriteChartPackData(copiedChartPackFilePath, copiedData);
+                if (!ChartPackWorkspaceStorage.TryWriteChartPackData(copiedChartPackFilePath, copiedData, out string error))
+                {
+                    Debug.LogError(error);
+                    return false;
+                }
+
+                return true;
             }
             catch (Exception e)
             {
@@ -367,18 +373,6 @@ namespace CyanStars.Chart
             };
         }
 
-        private static bool TryWriteChartPackData(string chartPackFilePath, ChartPackData chartPackData)
-        {
-            if (!JsonSerializer.TrySerialize(chartPackData, out string json) ||
-                !GameRoot.File.TryWriteTextToPath(chartPackFilePath, json))
-            {
-                Debug.LogError($"写入复制后的谱包失败：{chartPackFilePath}");
-                return false;
-            }
-
-            return true;
-        }
-
         private static string CreateUniqueFolderPath(string desiredFolderPath)
         {
             string folderPath = desiredFolderPath;
@@ -389,7 +383,7 @@ namespace CyanStars.Chart
 
         private static void CleanupCopiedChartPackFolder(string folderPath)
         {
-            if (!TryDeleteChartPackFolder(folderPath, out string error))
+            if (!ChartPackWorkspaceStorage.TryDeleteChartPackFolder(folderPath, out string error))
                 Debug.LogWarning($"清理复制失败的谱包目录失败：{error}");
         }
 
@@ -629,23 +623,6 @@ namespace CyanStars.Chart
                 throw new InvalidOperationException("删除谱包后没有任何可用谱包");
 
             ApplyChartPackSelection(Math.Min(removedIndex, runtimeChartPacks.Count - 1));
-        }
-
-        private static bool TryDeleteChartPackFolder(string workspacePath, out string error)
-        {
-            try
-            {
-                if (Directory.Exists(workspacePath))
-                    Directory.Delete(workspacePath, true);
-            }
-            catch (Exception e)
-            {
-                error = $"删除谱包目录失败：{workspacePath}（{e.Message}）";
-                return false;
-            }
-
-            error = string.Empty;
-            return true;
         }
 
         /// <summary>
