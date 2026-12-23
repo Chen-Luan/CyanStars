@@ -41,7 +41,10 @@ namespace CyanStars
         private LoopScrollGameObjectPoolSource chartPackPrefabSource = null!;
 
         [SerializeField]
-        private GameObject chartsContentObject = null!;
+        private LoopVerticalScrollRect chartScrollRect = null!;
+
+        [SerializeField]
+        private LoopScrollGameObjectPoolSource chartPrefabSource = null!;
 
 
         [SerializeField]
@@ -90,6 +93,7 @@ namespace CyanStars
         private Canvas canvas = null!;
         private PopupEffectController popupEffectController = null!;
         private ChartModule chartModule = null!;
+        private RuntimeChartPack? displayedChartPack;
 
         /// <summary>
         /// 弹窗关闭完成时触发
@@ -110,8 +114,17 @@ namespace CyanStars
             canvas.enabled = false;
             chartPackScrollRect.prefabSource = chartPackPrefabSource;
             chartPackScrollRect.dataSource = this;
+            chartScrollRect.prefabSource = chartPrefabSource;
+            chartScrollRect.dataSource = new ChartListItemDataSource(this);
 
             chartPackPathText.text = $"社区谱包目录\n{ChartModule.PlayerChartPacksRootPath}";
+            chartModule.OnChartDataChanged += OnChartDataChanged;
+        }
+
+        private void OnDestroy()
+        {
+            if (chartModule != null)
+                chartModule.OnChartDataChanged -= OnChartDataChanged;
         }
 
         private void OnEnable()
@@ -151,6 +164,7 @@ namespace CyanStars
             canvas.enabled = false;
             popupEffectController.ResetState();
             chartPackScrollRect.ClearCells();
+            chartScrollRect.ClearCells();
         }
 
         public async void OpenCanvas()
@@ -160,6 +174,7 @@ namespace CyanStars
 
             canvas.enabled = true;
             RefreshChartPackList();
+            RefreshChartList(refill: true);
             try
             {
                 await popupEffectController.ShowPopupCanvas();
@@ -186,45 +201,54 @@ namespace CyanStars
             OnClosed?.Invoke();
         }
 
-        public void ProvideData(Transform transform, int idx)
+        public void ProvideData(Transform itemTransform, int itemIndex)
         {
-            ChartPackListItem item = transform.GetComponent<ChartPackListItem>();
+            ChartPackListItem item = itemTransform.GetComponent<ChartPackListItem>();
             if (item == null)
                 throw new MissingComponentException($"谱包列表项缺少 {nameof(ChartPackListItem)} 组件");
 
-            RuntimeChartPack chartPack = chartModule.RuntimeChartPacks[idx];
+            RuntimeChartPack chartPack = chartModule.RuntimeChartPacks[itemIndex];
             item.Bind(
-                idx,
-                chartPack.ChartPackData.Title,
-                chartPack.IsInternal,
-                chartModule.SelectedChartPackIndex == idx,
-                OnChartPackItemSelected
+                itemIndex,
+                title: chartPack.ChartPackData.Title,
+                showInternalBadge: chartPack.IsInternal,
+                isSelected: chartModule.SelectedChartPackIndex == itemIndex,
+                onSelected: OnChartPackListItemSelected
             );
         }
 
-        private void RefreshChartPackList()
+        private void ProvideChartListItemData(Transform itemTransform, int itemIndex)
         {
-            chartPackScrollRect.totalCount = chartModule.RuntimeChartPacks.Count;
-            chartPackScrollRect.RefillCells();
-            UpdateChartPackActionButtons();
+            ChartListItem item = itemTransform.GetComponent<ChartListItem>();
+            if (item == null)
+                throw new MissingComponentException($"谱面列表项缺少 {nameof(ChartListItem)} 组件");
+
+            ChartMetaData chartMetaData = chartModule.SelectedRuntimeChartPack.ChartPackData.ChartMetaDatas[itemIndex];
+            item.Bind(
+                itemIndex,
+                chartMetaData,
+                isSelected: chartModule.SelectedChartIndex == itemIndex,
+                onSelected: OnChartListItemSelected
+            );
         }
 
-        private void UpdateChartPackActionButtons()
+        private void UpdateChartPackActionButtonStates()
         {
-            int selectedIndex = chartModule.SelectedChartPackIndex;
+            int selectedChartPackIndex = chartModule.SelectedChartPackIndex;
             copyChartPackStateObserver.SetInteractable(true);
-            moveUpChartPackStateObserver.SetInteractable(chartModule.CanMoveUp(selectedIndex));
-            moveDownChartPackStateObserver.SetInteractable(chartModule.CanMoveDown(selectedIndex));
-            deleteChartPackStateObserver.SetInteractable(chartModule.CanDeleteChartPack(selectedIndex));
+            moveUpChartPackStateObserver.SetInteractable(chartModule.CanMoveUp(selectedChartPackIndex));
+            moveDownChartPackStateObserver.SetInteractable(chartModule.CanMoveDown(selectedChartPackIndex));
+            deleteChartPackStateObserver.SetInteractable(chartModule.CanDeleteChartPack(selectedChartPackIndex));
         }
 
-        private void OnChartPackItemSelected(int index)
+        private void OnChartPackListItemSelected(int itemIndex)
         {
-            if (chartModule.SelectedChartPackIndex == index)
-                return;
+            chartModule.SelectChartPack(itemIndex);
+        }
 
-            chartModule.SelectChartPack(index);
-            RefreshChartPackView();
+        private void OnChartListItemSelected(int itemIndex)
+        {
+            chartModule.PreSelectChart(itemIndex);
         }
 
         private void OnCreateChartPackButtonClicked()
@@ -260,8 +284,7 @@ namespace CyanStars
 
         private async void OnImportFolderSelected(string sourceFolderPath)
         {
-            if (await chartModule.ImportChartPackAsync(sourceFolderPath) != null)
-                OnChartPackListChanged();
+            await chartModule.ImportChartPackAsync(sourceFolderPath);
         }
 
         private static void OnOpenChartPackFolderButtonClicked()
@@ -272,8 +295,7 @@ namespace CyanStars
         private async void OnCopyChartPackButtonClicked()
         {
             int selectedIndex = chartModule.SelectedChartPackIndex;
-            if (await chartModule.CopyChartPackAsync(selectedIndex) != null)
-                OnChartPackListChanged();
+            await chartModule.CopyChartPackAsync(selectedIndex);
         }
 
         private void OnMoveUpChartPackButtonClicked() => MoveSelectedChartPack(true);
@@ -282,36 +304,65 @@ namespace CyanStars
         private void MoveSelectedChartPack(bool moveUp)
         {
             int selectedIndex = chartModule.SelectedChartPackIndex;
-            bool moved = moveUp
-                ? chartModule.MoveUp(selectedIndex)
-                : chartModule.MoveDown(selectedIndex);
-            if (!moved)
-                return;
-
-            OnChartPackListChanged();
+            if (moveUp)
+                chartModule.MoveUp(selectedIndex);
+            else
+                chartModule.MoveDown(selectedIndex);
         }
 
         private void OnDeleteChartPackButtonClicked()
         {
-            if (chartModule.DeleteChartPack(chartModule.SelectedChartPackIndex))
-                OnChartPackListChanged();
+            chartModule.DeleteChartPack(chartModule.SelectedChartPackIndex);
         }
 
-        private void OnChartPackListChanged()
+        private void OnChartDataChanged()
         {
-            RefreshChartPackView();
+            if (!canvas.enabled)
+                return;
+
+            RefreshChartPackList();
+            RefreshChartList();
         }
 
-        private void RefreshChartPackView()
+        private void RefreshChartPackList()
         {
-            if (chartPackScrollRect.totalCount != chartModule.RuntimeChartPacks.Count)
+            RefreshScrollRect(chartPackScrollRect, chartModule.RuntimeChartPacks.Count);
+            UpdateChartPackActionButtonStates();
+        }
+
+        private void RefreshChartList(bool refill = false)
+        {
+            RuntimeChartPack chartPack = chartModule.SelectedRuntimeChartPack;
+            refill |= chartPack != displayedChartPack;
+            displayedChartPack = chartPack;
+            RefreshScrollRect(chartScrollRect, chartPack.ChartPackData.ChartMetaDatas.Count, refill);
+        }
+
+        private static void RefreshScrollRect(LoopVerticalScrollRect scrollRect, int totalCount, bool refill = false)
+        {
+            if (!refill && scrollRect.totalCount == totalCount)
             {
-                RefreshChartPackList();
+                scrollRect.RefreshCells();
                 return;
             }
 
-            chartPackScrollRect.RefreshCells();
-            UpdateChartPackActionButtons();
+            scrollRect.totalCount = totalCount;
+            scrollRect.RefillCells();
+        }
+
+        private sealed class ChartListItemDataSource : LoopScrollDataSource
+        {
+            private readonly ChartPackSelectionPopup owner;
+
+            public ChartListItemDataSource(ChartPackSelectionPopup owner)
+            {
+                this.owner = owner;
+            }
+
+            public void ProvideData(Transform itemTransform, int itemIndex)
+            {
+                owner.ProvideChartListItemData(itemTransform, itemIndex);
+            }
         }
     }
 }
