@@ -7,6 +7,7 @@ using CyanStars.Chart;
 using CyanStars.Framework;
 using CyanStars.Framework.UI;
 using CyanStars.Gameplay.Base;
+using CyanStars.Graphics;
 using DG.Tweening;
 using UnityEngine;
 using UnityEngine.UI;
@@ -55,6 +56,13 @@ namespace CyanStars.Gameplay.MusicGame
 
             chartPackSelectionPopup.Init(chartModule);
             chartPackSelectionPopup.OnClosed += OnChartPackSelectionPopupClosed;
+
+            // 弹窗需要显示在屏幕模糊层之上，因此挂到全局 Overlay 画布下
+            Transform popupRoot = GameRoot.UI.PopupOverlayCanvas.transform;
+            chartPackInfoPopup.transform.SetParent(popupRoot, false);
+            chartPackSelectionPopup.transform.SetParent(popupRoot, false);
+            PopupVisibility.GetOrAdd(chartPackInfoPopup.gameObject);
+            PopupVisibility.GetOrAdd(chartPackSelectionPopup.gameObject);
 
             // 查找、初始化、注册选曲页子页面组件
             var pages = this.GetComponentsInChildren<IMapSelectionPage>(true);
@@ -126,9 +134,22 @@ namespace CyanStars.Gameplay.MusicGame
             base.OnClose();
         }
 
+        private void OnEnable()
+        {
+            chartPackSelectionPopup.gameObject.SetActive(true);
+        }
+
+        private void OnDisable()
+        {
+            chartPackInfoPopup.gameObject.SetActive(false);
+            chartPackSelectionPopup.gameObject.SetActive(false);
+        }
+
         public override void OnDestroy()
         {
             chartPackSelectionPopup.OnClosed -= OnChartPackSelectionPopupClosed;
+            Destroy(chartPackSelectionPopup.gameObject);
+            Destroy(chartPackInfoPopup.gameObject);
             base.OnDestroy();
         }
 
