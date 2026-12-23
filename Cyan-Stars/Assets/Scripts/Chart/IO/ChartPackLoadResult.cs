@@ -1,6 +1,6 @@
 #nullable enable
 
-namespace CyanStars.Chart.Loading
+namespace CyanStars.Chart.IO
 {
     /// <summary>
     /// 一次谱包加载的结果

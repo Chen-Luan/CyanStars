@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics.Contracts;
 using CatAsset.Runtime;
 using CyanStars.Chart;
-using CyanStars.Chart.Loading;
+using CyanStars.Chart.IO;
 using CyanStars.Framework;
 using CyanStars.Framework.File;
 using CyanStars.Framework.File.Staging;

@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Threading.Tasks;
-using CyanStars.Chart.Loading;
+using CyanStars.Chart.IO;
 using CyanStars.Chart.Tracks;
 using CyanStars.Framework;
 using CyanStars.Framework.File.AppPaths;

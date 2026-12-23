@@ -5,7 +5,7 @@ using System.IO;
 using CyanStars.Framework;
 using CyanStars.Framework.File.Serialization;
 
-namespace CyanStars.Chart.Loading
+namespace CyanStars.Chart.IO
 {
     /// <summary>
     /// 谱包工作区存储

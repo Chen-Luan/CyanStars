@@ -1,4 +1,4 @@
-namespace CyanStars.Chart.Loading
+namespace CyanStars.Chart.IO
 {
     /// <summary>
     /// 谱包加载问题

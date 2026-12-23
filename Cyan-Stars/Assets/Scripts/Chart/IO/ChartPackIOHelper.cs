@@ -13,7 +13,7 @@ using CyanStars.Gameplay.MusicGame;
 using CyanStars.Utils;
 using UnityEngine;
 
-namespace CyanStars.Chart.Loading
+namespace CyanStars.Chart.IO
 {
     /// <summary>
     /// 谱包读写器 — 负责谱包的批量/增量加载和顺序文件读写
