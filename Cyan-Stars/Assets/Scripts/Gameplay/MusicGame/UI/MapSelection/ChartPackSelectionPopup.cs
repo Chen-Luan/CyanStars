@@ -229,7 +229,9 @@ namespace CyanStars
 
         private void OnCreateChartPackButtonClicked()
         {
-            chartModule.CreateNewChartPack();
+            if (chartModule.CreateNewChartPack() == null)
+                return;
+
             GameRoot.ChangeProcedure<ChartEditorProcedure>();
         }
 

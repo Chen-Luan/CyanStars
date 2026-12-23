@@ -184,14 +184,13 @@ namespace CyanStars.Chart
         /// </summary>
         public async Task<RuntimeChartPack?> ImportChartPackAsync(string sourceFolderPath)
         {
-            if (!TryCopyChartPackToPlayerFolder(sourceFolderPath, out string copiedChartPackFilePath))
+            if (!TryCopyChartPackToPlayerFolder(sourceFolderPath, out string copiedFilePath))
                 return null;
 
-            ChartPackLoadResult result = await ChartPackIOHelper.LoadChartPackAsync(copiedChartPackFilePath);
+            ChartPackLoadResult result = await ChartPackIOHelper.LoadChartPackAsync(copiedFilePath);
             if (result.ChartPack == null)
             {
-                CleanupCopiedChartPackFolder(
-                    Path.GetDirectoryName(PathUtil.Normalize(copiedChartPackFilePath))!);
+                CleanupChartPackFolder(Path.GetDirectoryName(PathUtil.Normalize(copiedFilePath))!);
                 return null;
             }
 
@@ -263,7 +262,7 @@ namespace CyanStars.Chart
             if (!ChartPackWorkspaceStorage.TryWriteChartPackData(copiedChartPackFilePath, copiedData, out string error))
             {
                 Debug.LogError(error);
-                CleanupCopiedChartPackFolder(copiedFolderPath);
+                CleanupChartPackFolder(copiedFolderPath);
                 return null;
             }
 
@@ -289,7 +288,7 @@ namespace CyanStars.Chart
                     copiedChartPackFilePath,
                     copiedData))
             {
-                CleanupCopiedChartPackFolder(targetFolderPath);
+                CleanupChartPackFolder(targetFolderPath);
                 return null;
             }
 
@@ -329,14 +328,14 @@ namespace CyanStars.Chart
 
                 foreach (string relativeFilePath in relativeFilePaths)
                 {
-                    string sourceAssetFilePath = PathUtil.Combine(sourceWorkspacePath, relativeFilePath);
-                    using var handler = GameRoot.Asset.LoadAssetAsync<byte[]>(sourceAssetFilePath);
+                    string sourceFilePath = PathUtil.Combine(sourceWorkspacePath, relativeFilePath);
+                    using var handler = GameRoot.Asset.LoadAssetAsync<byte[]>(sourceFilePath);
                     if (!handler.IsDone)
                         await handler;
 
                     if (handler.Asset == null)
                     {
-                        Debug.LogError($"读取内置谱包资源失败：{sourceAssetFilePath}");
+                        Debug.LogError($"读取内置谱包资源失败：{sourceFilePath}");
                         return false;
                     }
 
@@ -396,10 +395,62 @@ namespace CyanStars.Chart
             return folderPath;
         }
 
-        private static void CleanupCopiedChartPackFolder(string folderPath)
+        private static void CleanupChartPackFolder(string folderPath)
         {
             if (!ChartPackWorkspaceStorage.TryDeleteChartPackFolder(folderPath, out string error))
-                Debug.LogWarning($"清理复制失败的谱包目录失败：{error}");
+                Debug.LogWarning($"清理谱包目录失败：{error}");
+        }
+
+        /// <summary>
+        /// 创建一张新的玩家谱包及其首个谱面并选中，仅用于进入制谱器编辑
+        /// </summary>
+        /// <returns>创建成功时为新建的谱包，否则为 null</returns>
+        /// <remarks>先写盘并更新顺序文件，再更新内存数据和选中状态</remarks>
+        public RuntimeChartPack? CreateNewChartPack()
+        {
+            string randomName = CreateTimestampedRandomName();
+            string workspacePath = PathUtil.Combine(PlayerChartPacksRootPath, randomName);
+            string chartPackFilePath = PathUtil.Combine(workspacePath, ChartPackIOHelper.ChartPackFileName);
+
+            if (!Beat.TryCreateBeat(0, 0, 1, out Beat beat))
+                throw new InvalidOperationException("无法创建新谱包的初始拍子");
+
+            var bpmGroup = new List<BpmGroupItem>
+            {
+                new BpmGroupItem(128, beat)
+            };
+            var chartMetaDatas = new List<ChartMetaData>
+            {
+                CreateNewChartMetaData()
+            };
+            var chartPackData = new ChartPackData(
+                randomName,
+                uid: UidHelper.GenerateChartPackUid(),
+                bpmGroup: bpmGroup,
+                chartMetaDatas: chartMetaDatas
+            );
+            string chartFilePath = PathUtil.Combine(workspacePath, chartMetaDatas[0].FilePath);
+
+            if (!ChartPackWorkspaceStorage.TryWriteChartData(chartFilePath, new ChartData(), out string error) ||
+                !ChartPackWorkspaceStorage.TryWriteChartPackData(chartPackFilePath, chartPackData, out error))
+            {
+                Debug.LogError(error);
+                CleanupChartPackFolder(workspacePath);
+                return null;
+            }
+
+            if (!TrySaveChartPackOrderWithNewChartPack(randomName))
+            {
+                CleanupChartPackFolder(workspacePath);
+                return null;
+            }
+
+            var chartPack = new RuntimeChartPack(chartPackData, false, workspacePath, chartPackFilePath);
+            runtimeChartPacks.Add(chartPack);
+            ApplyChartPackSelection(runtimeChartPacks.Count - 1);
+            ChartData = new ChartData();
+            NotifyChartDataChanged();
+            return chartPack;
         }
 
         #endregion
@@ -438,17 +489,28 @@ namespace CyanStars.Chart
 
         private bool TrySaveCurrentChartPackOrder() => TrySaveChartPackOrder(runtimeChartPacks);
 
-        private bool TrySaveChartPackOrder(IReadOnlyList<RuntimeChartPack> chartPacks) =>
-            ChartPackIOHelper.TrySavePlayerChartPackOrderFile(CollectPlayerChartPackFolderNames(chartPacks));
+        private bool TrySaveChartPackOrder(IReadOnlyList<RuntimeChartPack> orderedChartPacks) =>
+            ChartPackIOHelper.TrySavePlayerChartPackOrderFile(
+                CollectPlayerChartPackFolderNames(orderedChartPacks));
 
-        private static List<string> CollectPlayerChartPackFolderNames(IReadOnlyList<RuntimeChartPack> chartPacks)
+        private bool TrySaveChartPackOrderWithNewChartPack(string newChartPackFolderName) =>
+            ChartPackIOHelper.TrySavePlayerChartPackOrderFile(
+                CollectPlayerChartPackFolderNames(runtimeChartPacks, newChartPackFolderName));
+
+        private static List<string> CollectPlayerChartPackFolderNames(
+            IReadOnlyList<RuntimeChartPack> orderedChartPacks,
+            string? newChartPackFolderName = null
+        )
         {
             var chartPackFolderNames = new List<string>();
-            foreach (RuntimeChartPack chartPack in chartPacks)
+            foreach (RuntimeChartPack chartPack in orderedChartPacks)
             {
                 if (!chartPack.IsInternal)
                     chartPackFolderNames.Add(PathUtil.GetName(chartPack.WorkspacePath));
             }
+
+            if (!string.IsNullOrEmpty(newChartPackFolderName))
+                chartPackFolderNames.Add(newChartPackFolderName);
 
             return chartPackFolderNames;
         }
@@ -844,41 +906,6 @@ namespace CyanStars.Chart
 
             SelectedChartIndex = index;
             ChartData = null;
-        }
-
-        /// <summary>
-        /// 创建一张新的玩家谱包并选中，同时创建其首个谱面，仅用于进入制谱器编辑
-        /// </summary>
-        public RuntimeChartPack CreateNewChartPack()
-        {
-            string randomName = CreateTimestampedRandomName();
-            string workspacePath = PathUtil.Combine(PlayerChartPacksRootPath, randomName);
-            string chartPackFilePath = PathUtil.Combine(workspacePath, ChartPackIOHelper.ChartPackFileName);
-
-            if (!Beat.TryCreateBeat(0, 0, 1, out Beat beat))
-                throw new InvalidOperationException("无法创建新谱包的初始拍子");
-
-            var bpmGroup = new List<BpmGroupItem>
-            {
-                new BpmGroupItem(128, beat)
-            };
-            var chartMetaDatas = new List<ChartMetaData>
-            {
-                CreateNewChartMetaData()
-            };
-            var chartPackData = new ChartPackData(
-                randomName,
-                bpmGroup: bpmGroup,
-                chartMetaDatas: chartMetaDatas
-            );
-
-            var chartPack = new RuntimeChartPack(chartPackData, false, workspacePath, chartPackFilePath);
-            runtimeChartPacks.Add(chartPack);
-            ApplyChartPackSelection(runtimeChartPacks.Count - 1);
-
-            ChartData = new ChartData();
-            NotifyChartDataChanged();
-            return chartPack;
         }
 
         /// <summary>
