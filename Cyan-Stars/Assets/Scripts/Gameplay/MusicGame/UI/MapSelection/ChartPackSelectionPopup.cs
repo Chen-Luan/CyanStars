@@ -233,9 +233,15 @@ namespace CyanStars
             GameRoot.ChangeProcedure<ChartEditorProcedure>();
         }
 
-        private void OnCreateChartButtonClicked()
+        private async void OnCreateChartButtonClicked()
         {
-            chartModule.CreateNewChart();
+            if (!chartModule.CreateNewChart(chartModule.SelectedChartPackIndex))
+                return;
+
+            await chartModule.LoadChartDataAsync();
+            if (chartModule.ChartData == null)
+                return;
+
             GameRoot.ChangeProcedure<ChartEditorProcedure>();
         }
 
