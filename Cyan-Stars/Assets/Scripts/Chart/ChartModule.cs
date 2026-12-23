@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Threading.Tasks;
 using CyanStars.Chart.Loading;
 using CyanStars.Chart.Tracks;
@@ -22,7 +21,6 @@ namespace CyanStars.Chart
     /// <remarks>
     /// <para>谱包与谱面的加载数据和选中状态数据模块，以及磁盘读写门户。</para>
     /// <para>所有写操作在成功落盘后同步更新内存状态，并触发 <see cref="OnChartDataChanged"/>。</para>
-    /// <para>注意制谱器流程需要存一份深拷贝的谱包+谱面副本用于编辑。</para>
     /// </remarks>
     // ReSharper disable once ClassNeverInstantiated.Global // 由反射实例化
     public class ChartModule : BaseDataModule
@@ -211,7 +209,7 @@ namespace CyanStars.Chart
             RuntimeChartPack source = runtimeChartPacks[index];
             return source.IsInternal
                 ? await CopyInternalChartPackAsync(source)
-                : CopyPlayerChartPack(source);
+                : await CopyPlayerChartPackAsync(source);
         }
 
         /// <summary>
@@ -244,7 +242,7 @@ namespace CyanStars.Chart
             return true;
         }
 
-        private RuntimeChartPack? CopyPlayerChartPack(RuntimeChartPack source)
+        private async Task<RuntimeChartPack?> CopyPlayerChartPackAsync(RuntimeChartPack source)
         {
             if (!FolderUtil.TryCopyFolder(
                     GameRoot.File.Environment,
@@ -258,105 +256,135 @@ namespace CyanStars.Chart
 
             string copiedChartPackFilePath =
                 PathUtil.Combine(copiedFolderPath, ChartPackIOHelper.ChartPackFileName);
-            ChartPackData copiedData = CreateChartPackCopyWithNewUids(source.ChartPackData);
-            if (!ChartPackWorkspaceStorage.TryWriteChartPackData(copiedChartPackFilePath, copiedData, out string error))
+            RuntimeChartPack? copiedChartPack = await LoadCopiedChartPackAsync(copiedChartPackFilePath);
+            if (copiedChartPack == null)
             {
-                Debug.LogError(error);
                 CleanupChartPackFolder(copiedFolderPath);
                 return null;
             }
 
-            return AddAndSelectCopiedChartPack(new RuntimeChartPack(
-                copiedData,
-                false,
-                copiedFolderPath,
-                copiedChartPackFilePath
-            ));
+            return AddAndSelectCopiedChartPack(copiedChartPack);
         }
 
         private async Task<RuntimeChartPack?> CopyInternalChartPackAsync(RuntimeChartPack source)
         {
             string targetFolderPath = CreateUniqueFolderPath(
                 PathUtil.Combine(PlayerChartPacksRootPath, PathUtil.GetName(source.WorkspacePath)));
-            string copiedChartPackFilePath =
-                PathUtil.Combine(targetFolderPath, ChartPackIOHelper.ChartPackFileName);
-            ChartPackData copiedData = CreateChartPackCopyWithNewUids(source.ChartPackData);
-
-            if (!await TryWriteInternalChartPackFilesAsync(
-                    source.WorkspacePath,
-                    targetFolderPath,
-                    copiedChartPackFilePath,
-                    copiedData))
+            RuntimeChartPack? copiedChartPack = await WriteInternalChartPackCopyAsync(source, targetFolderPath);
+            if (copiedChartPack == null)
             {
                 CleanupChartPackFolder(targetFolderPath);
                 return null;
             }
 
-            return AddAndSelectCopiedChartPack(new RuntimeChartPack(
-                copiedData,
-                false,
-                targetFolderPath,
-                copiedChartPackFilePath
-            ));
+            return AddAndSelectCopiedChartPack(copiedChartPack);
         }
 
-        private static async Task<bool> TryWriteInternalChartPackFilesAsync(
-            string sourceWorkspacePath,
-            string targetFolderPath,
-            string copiedChartPackFilePath,
-            ChartPackData copiedData
+        /// <summary>
+        /// 把内置谱包的文件写入目标目录，再从副本索引文件读取数据并重置 Uid
+        /// </summary>
+        /// <param name="source">要复制的内置谱包</param>
+        /// <param name="targetFolderPath">副本写入的目标目录</param>
+        /// <returns>副本对应的谱包；失败时为 null</returns>
+        private static async Task<RuntimeChartPack?> WriteInternalChartPackCopyAsync(
+            RuntimeChartPack source,
+            string targetFolderPath
         )
         {
+            string copiedChartPackFilePath =
+                PathUtil.Combine(targetFolderPath, ChartPackIOHelper.ChartPackFileName);
+
             try
             {
-                Directory.CreateDirectory(targetFolderPath);
+                if (!await TryCopyInternalFileAsync(source.SourcePath, copiedChartPackFilePath))
+                    return null;
 
-                var relativeFilePaths = new HashSet<string>(PathUtil.PathComparer);
-                string? coverFilePath = copiedData.CoverFilePath;
-                if (!string.IsNullOrEmpty(coverFilePath))
-                    relativeFilePaths.Add(PathUtil.Normalize(coverFilePath));
-                foreach (MusicVersionData musicVersion in copiedData.MusicVersionDatas)
+                ChartPackLoadResult loadResult = await ChartPackIOHelper.LoadChartPackAsync(copiedChartPackFilePath);
+                if (loadResult.ChartPack == null)
+                    return null;
+
+                ChartPackData copiedData = loadResult.ChartPack.ChartPackData;
+                foreach (string relativeFilePath in CollectReferencedRelativeFilePaths(copiedData))
                 {
-                    if (!string.IsNullOrEmpty(musicVersion.AudioFilePath))
-                        relativeFilePaths.Add(PathUtil.Normalize(musicVersion.AudioFilePath));
-                }
-                foreach (ChartMetaData chartMetaData in copiedData.ChartMetaDatas)
-                {
-                    if (!string.IsNullOrEmpty(chartMetaData.FilePath))
-                        relativeFilePaths.Add(PathUtil.Normalize(chartMetaData.FilePath));
-                }
-
-                foreach (string relativeFilePath in relativeFilePaths)
-                {
-                    string sourceFilePath = PathUtil.Combine(sourceWorkspacePath, relativeFilePath);
-                    using var handler = GameRoot.Asset.LoadAssetAsync<byte[]>(sourceFilePath);
-                    if (!handler.IsDone)
-                        await handler;
-
-                    if (handler.Asset == null)
-                    {
-                        Debug.LogError($"读取内置谱包资源失败：{sourceFilePath}");
-                        return false;
-                    }
-
+                    string sourceFilePath = PathUtil.Combine(source.WorkspacePath, relativeFilePath);
                     string targetFilePath = PathUtil.Combine(targetFolderPath, relativeFilePath);
-                    Directory.CreateDirectory(Path.GetDirectoryName(targetFilePath)!);
-                    File.WriteAllBytes(targetFilePath, handler.Asset);
+                    if (!await TryCopyInternalFileAsync(sourceFilePath, targetFilePath))
+                        return null;
                 }
 
+                RegenerateChartPackUids(copiedData);
                 if (!ChartPackWorkspaceStorage.TryWriteChartPackData(copiedChartPackFilePath, copiedData, out string error))
                 {
                     Debug.LogError(error);
-                    return false;
+                    return null;
                 }
 
-                return true;
+                return loadResult.ChartPack;
             }
             catch (Exception e)
             {
                 Debug.LogError($"写入谱包副本失败：{targetFolderPath}（{e.Message}）");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 读取谱包索引文件副本，重置谱包与谱面 Uid 后写回文件
+        /// </summary>
+        /// <param name="copiedChartPackFilePath">副本谱包索引文件的路径</param>
+        /// <returns>加载并更新后的谱包；失败时为 null</returns>
+        private static async Task<RuntimeChartPack?> LoadCopiedChartPackAsync(string copiedChartPackFilePath)
+        {
+            ChartPackLoadResult loadResult = await ChartPackIOHelper.LoadChartPackAsync(copiedChartPackFilePath);
+            if (loadResult.ChartPack == null)
+                return null;
+
+            ChartPackData copiedData = loadResult.ChartPack.ChartPackData;
+            RegenerateChartPackUids(copiedData);
+            if (!ChartPackWorkspaceStorage.TryWriteChartPackData(copiedChartPackFilePath, copiedData, out string error))
+            {
+                Debug.LogError(error);
+                return null;
+            }
+
+            return loadResult.ChartPack;
+        }
+
+        private static async Task<bool> TryCopyInternalFileAsync(string sourceFilePath, string targetFilePath)
+        {
+            using var handler = GameRoot.Asset.LoadAssetAsync<byte[]>(sourceFilePath);
+            if (!handler.IsDone)
+                await handler;
+
+            if (handler.Asset == null)
+            {
+                Debug.LogError($"读取内置谱包资源失败：{sourceFilePath}");
                 return false;
             }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(targetFilePath)!);
+            File.WriteAllBytes(targetFilePath, handler.Asset);
+            return true;
+        }
+
+        private static HashSet<string> CollectReferencedRelativeFilePaths(ChartPackData chartPackData)
+        {
+            var relativeFilePaths = new HashSet<string>(PathUtil.PathComparer);
+            string? coverFilePath = chartPackData.CoverFilePath;
+            if (!string.IsNullOrEmpty(coverFilePath))
+                relativeFilePaths.Add(PathUtil.Normalize(coverFilePath));
+            foreach (MusicVersionData musicVersion in chartPackData.MusicVersionDatas)
+            {
+                if (!string.IsNullOrEmpty(musicVersion.AudioFilePath))
+                    relativeFilePaths.Add(PathUtil.Normalize(musicVersion.AudioFilePath));
+            }
+            foreach (ChartMetaData chartMetaData in chartPackData.ChartMetaDatas)
+            {
+                if (!string.IsNullOrEmpty(chartMetaData.FilePath))
+                    relativeFilePaths.Add(PathUtil.Normalize(chartMetaData.FilePath));
+            }
+
+            return relativeFilePaths;
         }
 
         private RuntimeChartPack AddAndSelectCopiedChartPack(RuntimeChartPack chartPack)
@@ -370,21 +398,11 @@ namespace CyanStars.Chart
             return chartPack;
         }
 
-        private static ChartPackData CreateChartPackCopyWithNewUids(ChartPackData source)
+        private static void RegenerateChartPackUids(ChartPackData chartPackData)
         {
-            return new ChartPackData(source)
-            {
-                DataVersion = source.DataVersion,
-                Uid = UidHelper.GenerateChartPackUid(),
-                ChartMetaDatas = source.ChartMetaDatas
-                    .Select(meta => new ChartMetaData(
-                        meta.FilePath,
-                        meta.OverrideDifficultyText,
-                        meta.Difficulty,
-                        meta.Level,
-                        UidHelper.GenerateChartUid()))
-                    .ToList()
-            };
+            chartPackData.Uid = UidHelper.GenerateChartPackUid();
+            foreach (ChartMetaData chartMetaData in chartPackData.ChartMetaDatas)
+                chartMetaData.Uid = UidHelper.GenerateChartUid();
         }
 
         private static string CreateUniqueFolderPath(string desiredFolderPath)
@@ -612,8 +630,8 @@ namespace CyanStars.Chart
         /// <param name="chartPackIndex">谱包下标</param>
         /// <param name="chartIndex">要复制的谱面下标</param>
         /// <returns>是否复制成功</returns>
-        /// <remarks>复制谱面文件并生成新的谱面 Uid，写入谱包索引文件后更新内存数据；成功后选中该谱包与副本</remarks>
-        public bool CopyChart(int chartPackIndex, int chartIndex)
+        /// <remarks>复制谱面文件后从谱包索引文件读取数据，追加新的谱面元数据并写回；成功后选中该谱包与副本</remarks>
+        public async Task<bool> CopyChartAsync(int chartPackIndex, int chartIndex)
         {
             if (!CanModifyChart(chartPackIndex, chartIndex))
             {
@@ -622,8 +640,7 @@ namespace CyanStars.Chart
             }
 
             RuntimeChartPack chartPack = runtimeChartPacks[chartPackIndex];
-            ChartPackData chartPackData = chartPack.ChartPackData;
-            ChartMetaData sourceMetaData = chartPackData.ChartMetaDatas[chartIndex];
+            ChartMetaData sourceMetaData = chartPack.ChartPackData.ChartMetaDatas[chartIndex];
             var copiedMetaData = new ChartMetaData(
                 $"Charts/{CreateTimestampedRandomName()}.json",
                 sourceMetaData.OverrideDifficultyText,
@@ -640,18 +657,35 @@ namespace CyanStars.Chart
                 return false;
             }
 
-            var chartMetaDatas = new List<ChartMetaData>(chartPackData.ChartMetaDatas) { copiedMetaData };
-            if (!TrySaveAndApplyChartMetaDatas(chartPack, chartMetaDatas, () =>
-                {
-                    SelectChartAndPackWithoutNotify(chartPackIndex, chartMetaDatas.Count - 1);
-                }))
+            ChartPackLoadResult loadResult = await ChartPackIOHelper.LoadChartPackAsync(chartPack.SourcePath);
+            if (loadResult.ChartPack == null)
             {
-                if (!ChartPackWorkspaceStorage.TryDeleteChartFile(copiedChartFilePath, out string deleteError))
-                    Debug.LogWarning(deleteError);
+                Debug.LogError($"复制谱面后读取谱包索引失败：{chartPack.SourcePath}");
+                CleanupCopiedChartFile(copiedChartFilePath);
                 return false;
             }
 
+            List<ChartMetaData> chartMetaDatas = loadResult.ChartPack.ChartPackData.ChartMetaDatas;
+            int copiedChartIndex = chartMetaDatas.Count;
+            chartMetaDatas.Add(copiedMetaData);
+            if (!ChartPackWorkspaceStorage.TryWriteChartPackData(chartPack.SourcePath, loadResult.ChartPack.ChartPackData, out error))
+            {
+                Debug.LogError(error);
+                CleanupCopiedChartFile(copiedChartFilePath);
+                return false;
+            }
+
+            ApplyChartMetaDatas(chartPack, chartMetaDatas, () =>
+            {
+                SelectChartAndPackWithoutNotify(chartPackIndex, copiedChartIndex);
+            });
             return true;
+        }
+
+        private static void CleanupCopiedChartFile(string copiedChartFilePath)
+        {
+            if (!ChartPackWorkspaceStorage.TryDeleteChartFile(copiedChartFilePath, out string deleteError))
+                Debug.LogWarning(deleteError);
         }
 
         /// <summary>
@@ -731,7 +765,10 @@ namespace CyanStars.Chart
                 return false;
             }
 
-            var chartMetaDatas = new List<ChartMetaData>(chartPackData.ChartMetaDatas) { chartMetaData };
+            var chartMetaDatas = new List<ChartMetaData>(chartPackData.ChartMetaDatas)
+            {
+                chartMetaData
+            };
             if (!TrySaveAndApplyChartMetaDatas(chartPack, chartMetaDatas, () =>
                 {
                     SelectChartAndPackWithoutNotify(chartPackIndex, chartIndex);
@@ -769,11 +806,20 @@ namespace CyanStars.Chart
                 return false;
             }
 
+            ApplyChartMetaDatas(chartPack, chartMetaDatas, applySelectionChange);
+            return true;
+        }
+
+        private void ApplyChartMetaDatas(
+            RuntimeChartPack chartPack,
+            List<ChartMetaData> chartMetaDatas,
+            Action? applySelectionChange = null
+        )
+        {
             chartPack.ChartPackData.ChartMetaDatas.Clear();
             chartPack.ChartPackData.ChartMetaDatas.AddRange(chartMetaDatas);
             applySelectionChange?.Invoke();
             NotifyChartDataChanged();
-            return true;
         }
 
         private bool ReorderChart(int chartPackIndex, int fromIndex, int toIndex)

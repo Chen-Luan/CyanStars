@@ -310,7 +310,14 @@ namespace CyanStars
             chartModule.CreateNewChart(chartModule.SelectedChartPackIndex);
         }
 
-        private void OnCopyChartButtonClicked() => RunSelectedChartAction(chartModule.CopyChart);
+        private void OnCopyChartButtonClicked() =>
+            RunExclusiveOperationAsync(async () =>
+            {
+                if (chartModule.SelectedChartIndex is not int chartIndex)
+                    return;
+
+                await chartModule.CopyChartAsync(chartModule.SelectedChartPackIndex, chartIndex);
+            });
 
         private void OnMoveUpChartButtonClicked() => RunSelectedChartAction(chartModule.MoveUpChart);
 
@@ -318,23 +325,21 @@ namespace CyanStars
 
         private void OnDeleteChartButtonClicked() => RunSelectedChartAction(chartModule.DeleteChart);
 
-        private void OnEnterChartEditorButtonClicked() =>
-            RunExclusiveOperationAsync(async () =>
+        private void OnEnterChartEditorButtonClicked()
+        {
+            if (isOperationRunning)
+                return;
+
+            int chartPackIndex = chartModule.SelectedChartPackIndex;
+            int chartIndex = chartModule.SelectedChartIndex ?? -1;
+            if (!chartModule.CanModifyChart(chartPackIndex, chartIndex))
             {
-                int chartPackIndex = chartModule.SelectedChartPackIndex;
-                int chartIndex = chartModule.SelectedChartIndex ?? -1;
-                if (!chartModule.CanModifyChart(chartPackIndex, chartIndex))
-                {
-                    Debug.LogWarning("内置谱包或未选中谱面，无法进入制谱器");
-                    return;
-                }
+                Debug.LogWarning("内置谱包或未选中谱面，无法进入制谱器");
+                return;
+            }
 
-                await chartModule.LoadSelectedChartDataAsync();
-                if (!canvas.enabled || chartModule.ChartData == null)
-                    return;
-
-                GameRoot.ChangeProcedure<ChartEditorProcedure>();
-            });
+            GameRoot.ChangeProcedure<ChartEditorProcedure>();
+        }
 
         private void RunSelectedChartAction(Func<int, int, bool> action)
         {
