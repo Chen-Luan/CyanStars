@@ -54,7 +54,6 @@ namespace CyanStars.Gameplay.MusicGame
             chartModule = GameRoot.GetDataModule<ChartModule>();
 
             chartPackSelectionPopup.Init(chartModule);
-            chartPackSelectionPopup.OnClosed += chartModule.SaveLoadedChartPackOrder;
             chartPackSelectionPopup.OnClosed += OnChartPackSelectionPopupClosed;
 
             // 查找、初始化、注册选曲页子页面组件
@@ -129,7 +128,6 @@ namespace CyanStars.Gameplay.MusicGame
 
         public override void OnDestroy()
         {
-            chartPackSelectionPopup.OnClosed -= chartModule.SaveLoadedChartPackOrder;
             chartPackSelectionPopup.OnClosed -= OnChartPackSelectionPopupClosed;
             base.OnDestroy();
         }

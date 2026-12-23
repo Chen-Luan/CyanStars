@@ -223,7 +223,7 @@ namespace CyanStars
             if (chartModule.SelectedChartPackIndex == index)
                 return;
 
-            chartModule.SelectChartPackData(index);
+            chartModule.SelectChartPack(index);
             RefreshChartPackView();
         }
 

@@ -105,28 +105,25 @@ namespace CyanStars.Chart.Loading
         }
 
         /// <summary>
-        /// 用指定的谱包顺序覆盖排序并写入文件
+        /// 用指定的玩家谱包文件夹名顺序覆盖写入顺序文件
         /// </summary>
-        /// <param name="chartPacks">当前已加载的有序谱包列表</param>
-        public static void SavePlayerChartPackOrderFile(IReadOnlyList<RuntimeChartPack> chartPacks)
+        /// <param name="chartPackFolderNames">按展示顺序排列的玩家谱包文件夹名</param>
+        /// <returns>是否写入成功</returns>
+        public static bool TrySavePlayerChartPackOrderFile(IReadOnlyList<string> chartPackFolderNames)
         {
-            var chartPackNames = new List<string>(chartPacks.Count);
-            foreach (RuntimeChartPack chartPack in chartPacks)
-            {
-                if (!chartPack.IsInternal)
-                    chartPackNames.Add(PathUtil.GetName(chartPack.WorkspacePath));
-            }
-
             var orders = new Dictionary<string, List<string>>
             {
-                [PlayerChartPacksRootFolderPath] = Sanitize(chartPackNames)
+                [PlayerChartPacksRootFolderPath] = FilterEmptyOrDuplicateFolderNames(chartPackFolderNames)
             };
 
             if (!JsonSerializer.TrySerialize(orders, out string json) ||
                 !FileManager.TryWriteTextToPath(OrderFilePath, json))
             {
                 Debug.LogWarning("谱包顺序保存失败");
+                return false;
             }
+
+            return true;
         }
 
         #endregion
@@ -298,7 +295,7 @@ namespace CyanStars.Chart.Loading
                     return Array.Empty<string>();
                 }
 
-                return Sanitize(pair.Value);
+                return FilterEmptyOrDuplicateFolderNames(pair.Value);
             }
 
             Debug.LogWarning($"顺序文件缺少根目录键：{rootFolderPath}，文件：{orderFilePath}，现有键：{string.Join(", ", orderMap.Keys)}");
@@ -345,7 +342,7 @@ namespace CyanStars.Chart.Loading
         /// </summary>
         /// <param name="folderNames">待过滤的文件夹名，可以包含 null 项</param>
         /// <returns>保持原顺序的文件夹名列表</returns>
-        private static List<string> Sanitize(IEnumerable<string?> folderNames)
+        private static List<string> FilterEmptyOrDuplicateFolderNames(IEnumerable<string?> folderNames)
         {
             var names = new List<string>();
             var usedNames = new HashSet<string>(PathUtil.PathComparer);

@@ -20,8 +20,9 @@ namespace CyanStars.Chart
     /// 谱包与谱面数据模块
     /// </summary>
     /// <remarks>
-    /// 谱包与谱面的加载数据和选中状态数据模块，以及磁盘读写门户。
-    /// 注意制谱器流程需要存一份深拷贝的谱包+谱面副本用于编辑。
+    /// <para>谱包与谱面的加载数据和选中状态数据模块，以及磁盘读写门户。</para>
+    /// <para>所有写操作在成功落盘后同步更新内存状态，并触发 <see cref="OnChartDataChanged"/>。</para>
+    /// <para>注意制谱器流程需要存一份深拷贝的谱包+谱面副本用于编辑。</para>
     /// </remarks>
     // ReSharper disable once ClassNeverInstantiated.Global // 由反射实例化
     public class ChartModule : BaseDataModule
@@ -70,6 +71,11 @@ namespace CyanStars.Chart
         /// 当前加载的谱面
         /// </summary>
         public ChartData? ChartData { get; private set; }
+
+        /// <summary>
+        /// 谱包列表、谱面列表或选中状态发生变化时触发
+        /// </summary>
+        public event Action? OnChartDataChanged;
 
 
         public override void OnInit()
@@ -124,6 +130,7 @@ namespace CyanStars.Chart
 
             runtimeChartPacks.AddRange(chartPacks);
             ApplyChartPackSelection(0); // TODO: 后续从持久化文件中获取上次选择的谱包 UID
+            NotifyChartDataChanged();
             return results;
         }
 
@@ -214,9 +221,8 @@ namespace CyanStars.Chart
             index >= 0 && index < runtimeChartPacks.Count && !runtimeChartPacks[index].IsInternal;
 
         /// <summary>
-        /// 删除一个玩家谱包，并同步调整选中项
+        /// 删除一个玩家谱包，并同步调整选中项与顺序文件
         /// </summary>
-        /// <remarks>只调整内存数据，调用方按需调用 <see cref="SaveLoadedChartPackOrder"/> 写入顺序文件</remarks>
         public bool DeleteChartPack(int index)
         {
             if (!CanDeleteChartPack(index))
@@ -230,7 +236,11 @@ namespace CyanStars.Chart
             }
 
             runtimeChartPacks.RemoveAt(index);
-            AdjustSelectionAfterChartPackRemoved(index);
+            AdjustChartPackSelectionAfterRemoved(index);
+            if (!TrySaveCurrentChartPackOrder())
+                Debug.LogWarning("删除谱包后保存谱包顺序失败");
+
+            NotifyChartDataChanged();
             return true;
         }
 
@@ -352,7 +362,11 @@ namespace CyanStars.Chart
         private RuntimeChartPack AddAndSelectCopiedChartPack(RuntimeChartPack chartPack)
         {
             runtimeChartPacks.Add(chartPack);
-            SelectChartPackData(runtimeChartPacks.Count - 1);
+            if (!TrySaveCurrentChartPackOrder())
+                Debug.LogWarning($"保存新增谱包后的顺序文件失败：{PathUtil.GetName(chartPack.WorkspacePath)}");
+
+            ApplyChartPackSelection(runtimeChartPacks.Count - 1);
+            NotifyChartDataChanged();
             return chartPack;
         }
 
@@ -409,24 +423,34 @@ namespace CyanStars.Chart
         /// 将一个玩家谱包向上移动一位
         /// </summary>
         /// <param name="index">谱包下标</param>
-        /// <returns>是否移动；无法移动时返回 false</returns>
-        /// <remarks>只调整内存中的顺序，调用 <see cref="SaveLoadedChartPackOrder"/> 写入顺序文件；选中的谱包下标会跟随移动</remarks>
+        /// <returns>是否移动；无法移动或写入顺序文件失败时返回 false</returns>
+        /// <remarks>写入顺序文件成功后调整内存中的顺序；选中的谱包下标会跟随移动</remarks>
         public bool MoveUp(int index) => ReorderChartPack(index, index - 1);
 
         /// <summary>
         /// 将一个玩家谱包向下移动一位
         /// </summary>
         /// <param name="index">谱包下标</param>
-        /// <returns>是否移动；无法移动时返回 false</returns>
-        /// <remarks>只调整内存中的顺序，调用 <see cref="SaveLoadedChartPackOrder"/> 写入顺序文件；选中的谱包下标会跟随移动</remarks>
+        /// <returns>是否移动；无法移动或写入顺序文件失败时返回 false</returns>
+        /// <remarks>写入顺序文件成功后调整内存中的顺序；选中的谱包下标会跟随移动</remarks>
         public bool MoveDown(int index) => ReorderChartPack(index, index + 1);
 
-        /// <summary>
-        /// 保存当前已加载的非内置谱包顺序
-        /// </summary>
-        /// <remarks>覆盖写入当前社区谱包根目录对应的顺序记录</remarks>
-        public void SaveLoadedChartPackOrder() =>
-            ChartPackIOHelper.SavePlayerChartPackOrderFile(runtimeChartPacks);
+        private bool TrySaveCurrentChartPackOrder() => TrySaveChartPackOrder(runtimeChartPacks);
+
+        private bool TrySaveChartPackOrder(IReadOnlyList<RuntimeChartPack> chartPacks) =>
+            ChartPackIOHelper.TrySavePlayerChartPackOrderFile(CollectPlayerChartPackFolderNames(chartPacks));
+
+        private static List<string> CollectPlayerChartPackFolderNames(IReadOnlyList<RuntimeChartPack> chartPacks)
+        {
+            var chartPackFolderNames = new List<string>();
+            foreach (RuntimeChartPack chartPack in chartPacks)
+            {
+                if (!chartPack.IsInternal)
+                    chartPackFolderNames.Add(PathUtil.GetName(chartPack.WorkspacePath));
+            }
+
+            return chartPackFolderNames;
+        }
 
         /// <summary>
         /// 判断一个玩家谱包能否移动到目标位置
@@ -450,8 +474,8 @@ namespace CyanStars.Chart
         /// </summary>
         /// <param name="fromIndex">谱包当前下标</param>
         /// <param name="toIndex">目标下标</param>
-        /// <returns>是否移动</returns>
-        /// <remarks>只调整内存中的顺序，调用 <see cref="SaveLoadedChartPackOrder"/> 写入顺序文件；选中的谱包下标会跟随移动</remarks>
+        /// <returns>是否移动；写入顺序文件失败时返回 false</returns>
+        /// <remarks>先写入顺序文件，成功后再调整内存中的顺序；选中的谱包下标会跟随移动</remarks>
         private bool ReorderChartPack(int fromIndex, int toIndex)
         {
             if (!CanReorderChartPack(fromIndex, toIndex))
@@ -463,23 +487,18 @@ namespace CyanStars.Chart
             if (fromIndex == toIndex)
                 return true;
 
-            RuntimeChartPack chartPack = runtimeChartPacks[fromIndex];
-            runtimeChartPacks.RemoveAt(fromIndex);
-            runtimeChartPacks.Insert(toIndex, chartPack);
+            var reorderedChartPacks = new List<RuntimeChartPack>(runtimeChartPacks);
+            RuntimeChartPack chartPack = reorderedChartPacks[fromIndex];
+            reorderedChartPacks.RemoveAt(fromIndex);
+            reorderedChartPacks.Insert(toIndex, chartPack);
+            if (!TrySaveChartPackOrder(reorderedChartPacks))
+                return false;
 
-            if (SelectedChartPackIndex == fromIndex)
-            {
-                SelectedChartPackIndex = toIndex;
-            }
-            else if (fromIndex < SelectedChartPackIndex && SelectedChartPackIndex <= toIndex)
-            {
-                SelectedChartPackIndex -= 1;
-            }
-            else if (toIndex <= SelectedChartPackIndex && SelectedChartPackIndex < fromIndex)
-            {
-                SelectedChartPackIndex += 1;
-            }
+            runtimeChartPacks.Clear();
+            runtimeChartPacks.AddRange(reorderedChartPacks);
 
+            SelectedChartPackIndex = AdjustSelectedIndexAfterMove(SelectedChartPackIndex, fromIndex, toIndex);
+            NotifyChartDataChanged();
             return true;
         }
 
@@ -491,12 +510,13 @@ namespace CyanStars.Chart
         /// 选择一个谱包，并自动调整选定的音乐和谱面
         /// </summary>
         /// <param name="index">新的谱包下标</param>
-        public void SelectChartPackData(int index)
+        public void SelectChartPack(int index)
         {
             if (SelectedChartPackIndex == index)
                 return;
 
             ApplyChartPackSelection(index);
+            NotifyChartDataChanged();
         }
 
         /// <summary>
@@ -508,8 +528,8 @@ namespace CyanStars.Chart
             RuntimeChartPack runtimeChartPack = SelectedRuntimeChartPack;
             // TODO: 将选择的谱包 UID 写入配置文件
 
-            PreSelectMusicVersion(runtimeChartPack.ChartPackData.MusicVersionDatas.Count > 0 ? 0 : null);
-            PreSelectChartData(runtimeChartPack.ChartPackData.ChartMetaDatas.Count > 0 ? 0 : null);
+            SetSelectedMusicVersionIndex(runtimeChartPack.ChartPackData.MusicVersionDatas.Count > 0 ? 0 : null);
+            SetSelectedChartIndex(runtimeChartPack.ChartPackData.ChartMetaDatas.Count > 0 ? 0 : null);
         }
 
         /// <summary>
@@ -518,23 +538,38 @@ namespace CyanStars.Chart
         /// <param name="index">音乐下标，为 null 时取消选择音乐</param>
         public void PreSelectMusicVersion(int? index)
         {
-            if (index == null)
-            {
-                SelectedMusicVersionIndex = index;
+            if (SelectedMusicVersionIndex == index)
                 return;
-            }
 
-            if (index.Value < 0 || index.Value >= SelectedRuntimeChartPack.ChartPackData.MusicVersionDatas.Count)
-                throw new IndexOutOfRangeException("预选音乐下标越界");
-
-            SelectedMusicVersionIndex = index;
+            SetSelectedMusicVersionIndex(index);
+            NotifyChartDataChanged();
         }
 
         /// <summary>
         /// 根据下标预选谱面，不加载
         /// </summary>
         /// <param name="index">谱面下标，为 null 时取消选择</param>
-        public void PreSelectChartData(int? index)
+        public void PreSelectChart(int? index)
+        {
+            if (SelectedChartIndex == index)
+                return;
+
+            SetSelectedChartIndex(index);
+            NotifyChartDataChanged();
+        }
+
+        private void SetSelectedMusicVersionIndex(int? index)
+        {
+            if (index != null &&
+                (index.Value < 0 || index.Value >= SelectedRuntimeChartPack.ChartPackData.MusicVersionDatas.Count))
+            {
+                throw new IndexOutOfRangeException("预选音乐下标越界");
+            }
+
+            SelectedMusicVersionIndex = index;
+        }
+
+        private void SetSelectedChartIndex(int? index)
         {
             if (index != null &&
                 (index.Value < 0 || index.Value >= SelectedRuntimeChartPack.ChartPackData.ChartMetaDatas.Count))
@@ -577,6 +612,7 @@ namespace CyanStars.Chart
             ApplyChartPackSelection(runtimeChartPacks.Count - 1);
 
             ChartData = new ChartData();
+            NotifyChartDataChanged();
             return chartPack;
         }
 
@@ -587,9 +623,10 @@ namespace CyanStars.Chart
         {
             ChartPackData chartPackData = SelectedRuntimeChartPack.ChartPackData;
             chartPackData.ChartMetaDatas.Add(CreateNewChartMetaData());
-            PreSelectChartData(chartPackData.ChartMetaDatas.Count - 1);
+            SetSelectedChartIndex(chartPackData.ChartMetaDatas.Count - 1);
 
             ChartData = new ChartData();
+            NotifyChartDataChanged();
         }
 
         private static ChartMetaData CreateNewChartMetaData()
@@ -609,7 +646,7 @@ namespace CyanStars.Chart
             return $"{timeStr}-{guidPart}";
         }
 
-        private void AdjustSelectionAfterChartPackRemoved(int removedIndex)
+        private void AdjustChartPackSelectionAfterRemoved(int removedIndex)
         {
             int selectedIndex = SelectedChartPackIndex;
             if (selectedIndex > removedIndex)
@@ -641,6 +678,20 @@ namespace CyanStars.Chart
 
         #endregion
 
+        private static int AdjustSelectedIndexAfterMove(int selectedIndex, int fromIndex, int toIndex)
+        {
+            if (selectedIndex == fromIndex)
+                return toIndex;
+            if (fromIndex < selectedIndex && selectedIndex <= toIndex)
+                return selectedIndex - 1;
+            if (toIndex <= selectedIndex && selectedIndex < fromIndex)
+                return selectedIndex + 1;
+            return selectedIndex;
+        }
 
+        private void NotifyChartDataChanged()
+        {
+            OnChartDataChanged?.Invoke();
+        }
     }
 }
